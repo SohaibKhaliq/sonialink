@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SoniaLink</string>
+    <string name="service_description">Lets your Muse agent operate this phone for you: reads the screen structure, taps, types and takes screenshots on its instruction. Turn off anytime to stop all access.</string>
+</resources>
