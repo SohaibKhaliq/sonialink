@@ -1,21 +1,29 @@
-MIT License
+SoniaLink — Proprietary License
 
-Copyright (c) 2026 Sohaib Khaliq
+Copyright (c) 2026 Sohaib Khaliq (ZentaCode). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+SoniaLink, including its source code, artwork, name, and documentation,
+is the exclusive property of Sohaib Khaliq.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+You may download and install the released SoniaLink application for your
+own personal use, and you may connect your own Muse agent to your own
+phone with it.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Without the prior written permission of Sohaib Khaliq, you may NOT:
+
+- copy, redistribute, or republish the source code or the application;
+- modify the source code and distribute the result;
+- use SoniaLink, its name, or its artwork in any commercial product or
+  service;
+- sublicense, sell, rent, or lease SoniaLink or any part of it;
+- present SoniaLink as your own work.
+
+Issues and pull requests are welcome. By submitting a pull request, you
+agree that your contribution becomes part of SoniaLink under this same
+license and ownership.
+
+For permissions beyond this license, contact Sohaib Khaliq through
+https://zentacode.com.
+
+SoniaLink is a community project for Muse agent users. It is not an
+official Muse application and is not affiliated with or endorsed by Meta.

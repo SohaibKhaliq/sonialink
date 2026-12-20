@@ -1,91 +1,146 @@
-# SoniaLink
+# SoniaLink — Phone Bridge for Your Muse Agent
 
-**Phone bridge for your Muse agent.**
+**Let your Muse AI agent use your Android phone for you.** SoniaLink is an
+Android app that gives your Muse agent real control of your phone: it can
+read the screen, tap, type, swipe, open apps, work with files and
+notifications, and report back — end-to-end encrypted, from any network,
+while you stay in control.
 
-SoniaLink lets your Muse agent use your Android phone — open apps, tap, type, read the screen, take screenshots, handle notifications, files, camera, calls and more — from any network. No ADB, no USB cable, no same-Wi-Fi requirement.
+> Wondering *"how can my Muse agent use my phone?"* — this is how.
+> Install SoniaLink, send your agent one link, give it a 6-digit code,
+> and it can operate your phone like you would.
 
-> SoniaLink is an open-source community project. It is **not** an official Muse app.
+![How SoniaLink works](docs/how-it-works.png)
 
-## How it works
+## Screenshots
 
-```
-Your Muse agent  ──E2E ciphertext──▶  Relay (sees nothing readable)  ──E2E ciphertext──▶  SoniaLink on your phone
-```
+| Home — your agent, connected | Agent cursor on screen | Blocked apps |
+|---|---|---|
+| ![Home](docs/screenshots/home.jpg) | ![Cursor](docs/screenshots/cursor.jpg) | ![Blocked apps](docs/screenshots/blocked-apps.jpg) |
 
-- **End-to-end encrypted.** Every command and response is sealed with AES-256-GCM. The relay and the network only ever see ciphertext, code hashes and routing metadata.
-- **One-time pairing.** The app shows a 6-digit code (5-minute life, 5 tries). Pairing exchanges ECDH P-256 keys and hands your agent a bridge token over the encrypted channel. After that, the relay just keeps the connection.
-- **Always connected.** The phone holds a WebSocket to the relay and reconnects automatically (watchdog included) on Wi-Fi or mobile data.
-- **You stay in control.** Turn the Accessibility service OFF and all access stops instantly. Banking and payment apps are blocked in code. The bridge can never unlock your phone.
+| Setup (dark) | Setup (light) |
+|---|---|
+| ![Setup dark](docs/screenshots/setup-dark.jpg) | ![Setup light](docs/screenshots/setup-light.jpg) |
+
+## Download
+
+Get the latest **SoniaLink.apk** from the
+[Releases page](https://github.com/SohaibKhaliq/sonialink/releases).
+Every push to `main` builds a signed APK with GitHub Actions and publishes
+a release with notes. Requires **Android 11 or newer**.
 
 ## Quick start
 
-### 1. Install the app (Android 11+)
+### 1. Install and set up the app
 
-Open this repository in Android Studio and Run ▶, or install a release APK if one is published. Then in the app's **Setup** tab turn everything ON:
-
-- Accessibility service (SoniaLink Bridge)
-- Notification access
-- Battery: Unrestricted
-- Modify system settings
-- All-files access
-- Grant phone permissions
+Install the APK, open SoniaLink, and in the **Setup** tab turn everything
+ON: Accessibility service (SoniaLink Bridge), Notification access,
+Battery: Unrestricted, Modify system settings, All-files access, and the
+phone permissions.
 
 ### 2. Connect your Muse agent
 
-Send your Muse agent this link and say: **"Follow these instructions. When you are ready, ask me for the 6-digit code."**
+Send your Muse agent this link and say:
+**"Follow these instructions. When you are ready, ask me for the 6-digit code."**
 
 **https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f**
 
-The gist contains clean agent instructions plus the reference client. Your agent prepares itself, asks you for the code from **Pairing → Start pairing**, pairs over end-to-end encryption, and introduces itself with its name and picture. Nothing else is needed from you.
+Your agent scans the client code first, prepares itself, then asks for
+the code. In the app: **Pairing → Start pairing**. Send the 6-digit code
+to your agent in chat; it pairs over end-to-end encryption and introduces
+itself with its name and picture. The app header and the on-screen cursor
+then show your agent's name and round profile picture while it works.
 
-### 3. Relay
+### 3. Use it
 
-The app connects through its built-in relay at `wss://relay.zentacode.com/ws` automatically — there is no relay switch or URL field in the app. The relay only forwards end-to-end encrypted traffic.
+Ask your agent to do things on your phone — "open WhatsApp and read my
+last message", "find that PDF in Downloads", "set an alarm for 7 AM".
+Commands travel E2E-encrypted through the relay from any network; your
+phone, your agent and your laptop never need to share a network.
 
-## Configure with your Muse agent
+## How it works
 
-You need: the SoniaLink app on your phone (Setup all ON), and your Muse agent with Node.js 18+ available.
+Your agent and your phone pair with a 6-digit code (only its SHA-256 hash
+ever travels). They exchange keys with ECDH P-256, derive a shared key
+with HKDF-SHA256, and encrypt every command and response with AES-256-GCM.
+The relay at `relay.zentacode.com` only forwards ciphertext — it never
+sees your screen, your messages, or your commands. The app connects to
+its built-in relay automatically; there is nothing to configure.
 
-1. **Send your agent the gist link** and say: "Follow these instructions. When you are ready, ask me for the 6-digit code." — https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f
-2. **Pair.** Your agent prepares itself from the gist (instructions + reference client), then asks for the code. In the app: **Pairing → Start pairing**. Send the 6-digit code to your agent in chat; it pairs over end-to-end encryption (ECDH P-256 → HKDF-SHA256 → AES-256-GCM) and introduces itself with its name and picture. The app header and the on-screen cursor then show your agent's name and picture.
-3. **Use it.** Ask your agent to do things on your phone ("open WhatsApp and read my last message"). Commands travel E2E-encrypted through the relay from any network.
-
-The same instructions and client also live in this repo under [`agent/`](agent/) for reference.
-
-### Switch to a different agent
-
-In the app: **Pairing → Disconnect agent**. This wipes the pairing keys, tokens and agent profile on the phone, and the relay stops routing the old agent immediately. Then **Start pairing** again and give the new code to the new agent. One phone pairs with one agent at a time.
-
-### Relay choice
-
-The app connects to its built-in relay (`wss://relay.zentacode.com/ws`) automatically — there is no relay switch or URL field in the app. Self-hosters can point the app at their own relay by changing `DEFAULT_URL` in `RelayClient.kt` and setting `SONIALINK_RELAY=https://your-relay` for the client.
-
-## Safety controls in the app
-
-- **Pause agent** (Home): instantly refuses every agent command (HTTP 423) while keeping the pairing intact.
-- **Agent permissions** (Setup): per-capability switches for SMS, Calls, Files, Camera & mic, Notifications — off means the bridge refuses those commands (HTTP 403).
-- **Blocked apps** (Setup): a Settings-style list of your installed apps with toggles. **Banking and payment apps are always blocked by default** — detected by package and app name, for any country or region — and cannot be unblocked.
-- **Connection notification**: while an agent is connected, a persistent notification shows which agent is connected, with a Pause/Resume action. It can be turned off in Setup.
-- **Agent identity**: the app header and the on-screen cursor show the connected agent's own name and round profile picture — never a generic placeholder.
-- **Appearance**: light, dark, or system-default theme in the app's icon palette.
-- **Stats**: commands today, data today, and last-command latency on the Home screen.
+One phone pairs with one agent at a time. To switch agents:
+**Pairing → Disconnect agent** wipes the pairing on the phone and the
+relay stops routing the old agent immediately; then pair the new agent
+with a fresh code.
 
 ## What your agent can do
 
-UI automation (tree, find, tap, long-press, swipe, drag, pinch, type, global keys, screenshots with an on-screen agent cursor), apps (list/launch), notifications (list/dismiss/reply), files, camera photo/video, audio recording, TTS, clipboard, volume/brightness/flashlight, contacts, calendar, SMS, calls, alarms, location — the full phone, within Android's rules.
+UI automation (screen tree, find, tap, long-press, swipe, drag, pinch,
+type, global keys, screenshots with an on-screen agent cursor), apps
+(list/launch), notifications (list, dismiss, reply), files, camera
+photo/video, audio recording, text-to-speech, clipboard, volume,
+brightness, flashlight, contacts, calendar, SMS, calls, alarms, timers,
+location — the full phone, within Android's rules. Commands are compact
+(UI trees are a few KB; screenshots are on-demand JPEGs), so a whole task
+costs well under a megabyte — no screen streaming.
+
+## Safety controls — you stay in control
+
+- **Banking and payment apps are always blocked by default** — every
+  country, every region — detected by package and app name. No agent can
+  open or read them, and they cannot be unblocked.
+- **Pause agent** (Home): instantly refuses every agent command while
+  keeping the pairing intact.
+- **Agent permissions** (Setup): switches for SMS, Calls, Files,
+  Camera & mic, Notifications. Off means the bridge refuses.
+- **Blocked apps** (Setup): a Settings-style list of your installed apps
+  with toggles — block anything else you like.
+- **Connection notification**: while an agent is connected, a persistent
+  notification shows which agent it is, with a Pause/Resume action. It
+  can be turned off in Setup.
+- **Agent identity**: the header and floating cursor show the connected
+  agent's own name and picture — never a generic placeholder — so you
+  always see who is acting.
+- **Appearance**: light, dark, or system-default theme.
+- **Stats**: commands today, data today, last-command latency.
+- The Accessibility service is the kill switch: turn it off and all
+  access stops instantly.
 
 ## Honest limits
 
-- No lock-screen PIN/pattern bypass; `FLAG_SECURE` screens may be unreadable.
-- No root-level features; silent APK installs/permission grants need Shizuku/device-owner/root.
-- No real-time voice inside SIM calls (Android blocks call-audio access for apps).
-- Requires Android 11 or newer (screenshots use the API 30+ Accessibility API).
+- No lock-screen PIN/pattern bypass; `FLAG_SECURE` screens may be
+  unreadable.
+- No root-level features; silent APK installs and permission grants need
+  Shizuku, device-owner, or root.
+- No real-time voice inside SIM calls (Android blocks call-audio access
+  for apps).
+- Requires Android 11 or newer (screenshots use the API 30+
+  Accessibility API).
 
 ## Repository layout
 
-- `app/` — Android app module (Kotlin, minSdk 30); open this repository root in Android Studio
-- `agent/` — instruction set + reference client for Muse agents
+- `app/` — the Android app (Kotlin, minSdk 30)
+- `agent/` — agent instructions and the reference Node.js client
+- `docs/` — diagram and screenshots
+- `.github/workflows/` — CI: every push to `main` builds and releases
+  the APK
+
+## Contributing
+
+**Issues and pull requests are welcome.** Open an issue for bugs or
+ideas, or send a pull request — merged changes land on `main` and ship
+automatically in the next release.
 
 ## License
 
-MIT. Use it, fork it, improve it.
+SoniaLink is the property of **Sohaib Khaliq** (ZentaCode), all rights
+reserved. You may install the released app and connect your own Muse
+agent to your own phone. Copying, redistributing, or commercial use
+requires his prior written permission. See [LICENSE](LICENSE).
+
+SoniaLink is a community project for Muse agent users — not an official
+Muse application, and not affiliated with or endorsed by Meta.
+
+---
+
+Built by [Sohaib Khaliq](https://sohaibkhaliq.com) ·
+[ZentaCode](https://zentacode.com)
