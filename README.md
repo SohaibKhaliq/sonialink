@@ -10,6 +10,11 @@ while you stay in control.
 > Install SoniaLink, send your agent one link, give it a 6-digit code,
 > and it can operate your phone like you would.
 
+> **Disclaimer:** SoniaLink is a third-party application built by
+> Sohaib Khaliq (ZentaCode). It has **no affiliation with Meta** and is
+> not an official Muse application. It is not endorsed by, sponsored
+> by, or connected to Meta in any way.
+
 ![How SoniaLink works](docs/how-it-works.png)
 
 **To set up, copy and paste this into a message to your Muse agent:**
