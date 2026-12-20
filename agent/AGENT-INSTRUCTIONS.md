@@ -74,10 +74,54 @@ same envelope shape; decrypted it is `{ "status": 200, "mime": "...", "bodyB64":
 | `GET /notifications` | — | active notifications |
 | `POST /agent-profile` | `{name, avatarB64}` | update your name/avatar on the phone |
 | `POST /settings` | `{what:"accessibility"\|"apps"\|...}` | open a settings page |
+| `POST /batch` | `{actions:[{method,path,query,body,waitMs}]}` | run up to 20 commands in one round trip |
+| `POST /ui/wait` | `{timeoutMs, sinceHash}` | long-poll: returns when the UI hash changes |
 
 Full toolset also covers files, media, camera, audio, TTS, clipboard,
 contacts, calendar, SMS, calls, alarms, volume, brightness, flashlight,
 DND, vibrate, screen wake/lock. Banking and payment apps are blocked in code.
+
+## Speed features (caps)
+
+Newer app versions include a `caps` object in the `/health` response:
+`{"batch":true,"uiDelta":true,"gz":true,"webp":true,"uiWait":true}`.
+Check for it once after pairing; older versions simply omit it and
+everything below falls back to the classic behaviour. All of this
+lives inside the E2E plaintext — the relay still sees only ciphertext.
+
+- **Batch** (`caps.batch`): `POST /batch` with
+  `{"actions":[{"method":"POST","path":"/tap","query":{},"body":{...},"waitMs":300}, ...]}`.
+  Actions execute sequentially on the phone (max 20, `waitMs` pauses
+  after each, capped at 10 s). Response:
+  `{"ok":true,"results":[{"status":200,"body":{...}}, ...]}` — binary
+  results (screenshots) come back as
+  `{"b64":"...","contentType":"image/webp"}`. A failing action records
+  its error and the rest still run. Pause and per-capability gates
+  apply per action. One batch replaces N relay round trips.
+- **UI delta** (`caps.uiDelta`): every `/ui` response carries a
+  `hash`, and each node a `path` (index path like `"0/2/1"`). Repeat
+  reads with `?delta=1&base=<lastHash>`: if the base matches, the
+  phone replies `{"delta":true,"hash":<new>,"package":...,"changed":[nodes],"removed":[paths]}`
+  instead of the whole tree. Merge changed/removed into your cached
+  tree by path. A mismatched base returns the full tree. The legacy
+  `?hash=` → `{"unchanged":true}` reply still works.
+- **UI wait** (`caps.uiWait`): `POST /ui/wait`
+  `{"timeoutMs":8000,"sinceHash":"<hash>"}` long-polls (max 25 s) and
+  returns immediately with `{"changed":true,...}` plus the full or
+  delta tree (add `"delta":1,"base":"<hash>"`) when the screen
+  changes; on timeout `{"changed":false,"hash":<current>}`. Use this
+  instead of polling `/ui` after taps.
+- **Screenshots** (`caps.webp`): `/screenshot` accepts query
+  `format=webp|jpeg|png`, `quality` (30–95), `scale` (0.25–1.0),
+  `region` ("x,y,w,h" device px, or a JSON object). No params =
+  classic 720 px JPEG. WebP at quality 70 is typically 2–3× smaller.
+- **Gzip** (`caps.gz`): set `"acceptGz":true` in the command object
+  and the phone gzips response plaintexts over 2048 bytes, returning
+  `{"gz":true,"data":"<base64 gzip>"}` as the decrypted payload
+  instead of `{status,mime,bodyB64}`. You may likewise send large
+  commands as `{"gz":true,"data":"<base64 gzip of the command JSON>"}`
+  (the phone always accepts this form). Never gzip unless `caps.gz`
+  is present.
 
 ## Switching agents / disconnecting
 

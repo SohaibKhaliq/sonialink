@@ -34,6 +34,7 @@ class RelayClient(
 
     private val prefs = svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
     private val executor = Executors.newSingleThreadScheduledExecutor()
+    private val cmdExecutor = Executors.newSingleThreadExecutor()
     private val http = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
         .build()
@@ -72,6 +73,7 @@ class RelayClient(
         ws = null
         connected = false
         executor.shutdownNow()
+        cmdExecutor.shutdownNow()
     }
 
     fun announce(code: String) {
@@ -157,15 +159,19 @@ class RelayClient(
                 val envelope = JSONObject()
                     .put("iv", msg.optString("iv"))
                     .put("ct", msg.optString("ct"))
-                val resp = server.handleE2e(envelope)
-                val out = JSONObject().put("type", "result").put("id", id)
-                if (resp.status == 200) {
-                    val env = JSONObject(String(resp.bytes, Charsets.UTF_8))
-                    out.put("iv", env.getString("iv")).put("ct", env.getString("ct"))
-                } else {
-                    out.put("error", String(resp.bytes, Charsets.UTF_8))
+                cmdExecutor.execute {
+                    runCatching {
+                        val resp = server.handleE2e(envelope)
+                        val out = JSONObject().put("type", "result").put("id", id)
+                        if (resp.status == 200) {
+                            val env = JSONObject(String(resp.bytes, Charsets.UTF_8))
+                            out.put("iv", env.getString("iv")).put("ct", env.getString("ct"))
+                        } else {
+                            out.put("error", String(resp.bytes, Charsets.UTF_8))
+                        }
+                        webSocket.send(out.toString())
+                    }.onFailure { Log.w(BridgeAccessibilityService.TAG, "cmd failed", it) }
                 }
-                webSocket.send(out.toString())
             }
         }
     }
