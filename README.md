@@ -15,7 +15,7 @@ while you stay in control.
 > not an official Muse application. It is not endorsed by, sponsored
 > by, or connected to Meta in any way.
 
-![How SoniaLink works](docs/how-it-works-v2.png)
+![How SoniaLink works](docs/how-it-works-v3.png)
 
 **To set up, copy and paste this into a message to your Muse agent:**
 
