@@ -1,19 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#0E1116</color>
-    <color name="surface">#171C24</color>
-    <color name="surface2">#1E2530</color>
-    <color name="border">#262F3D</color>
-    <color name="text_primary">#E8EDF5</color>
-    <color name="text_muted">#98A2B3</color>
-    <color name="accent">#5B8DEF</color>
-    <color name="accent2">#5B8DEF</color>
-    <color name="ok">#32D583</color>
+    <!-- Dark tokens: the icon's deep navy, bird blue/cyan, signal green -->
+    <color name="bg">#0F172E</color>
+    <color name="surface">#16203A</color>
+    <color name="surface2">#1C2947</color>
+    <color name="border">#26355A</color>
+    <color name="text_primary">#EDF3FF</color>
+    <color name="text_muted">#93A5C9</color>
+    <color name="accent">#2E9BF0</color>
+    <color name="accent2">#19D3F2</color>
+    <color name="ok">#2BD98A</color>
     <color name="warn">#FDB022</color>
     <color name="danger">#F97066</color>
     <color name="alert_bg">#2A1714</color>
     <color name="alert_border">#5C2B23</color>
-    <color name="pill_ok_bg">#12352B</color>
-    <color name="pill_off_bg">#232B38</color>
-    <color name="pill_sel_bg">#1D2B45</color>
+    <color name="pill_ok_bg">#0E3A28</color>
+    <color name="pill_off_bg">#1C2947</color>
+    <color name="pill_sel_bg">#1B2F57</color>
 </resources>

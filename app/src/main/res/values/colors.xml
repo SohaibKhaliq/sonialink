@@ -1,20 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- SoniaLink minimal tokens (Tailscale-style, light) -->
-    <color name="bg">#F7F8FA</color>
+    <!-- SoniaLink tokens from the app icon: navy #0F172E, bird blue, cyan, signal green -->
+    <color name="bg">#F4F8FE</color>
     <color name="surface">#FFFFFF</color>
-    <color name="surface2">#F1F3F6</color>
-    <color name="border">#E3E7EE</color>
-    <color name="text_primary">#111827</color>
-    <color name="text_muted">#667085</color>
-    <color name="accent">#2F6FED</color>
-    <color name="accent2">#2F6FED</color>
-    <color name="ok">#12805C</color>
+    <color name="surface2">#EAF2FD</color>
+    <color name="border">#D8E5F7</color>
+    <color name="text_primary">#0F172E</color>
+    <color name="text_muted">#5A6B8C</color>
+    <color name="accent">#1B7FE0</color>
+    <color name="accent2">#00B8D9</color>
+    <color name="ok">#00A862</color>
     <color name="warn">#B54708</color>
     <color name="danger">#D92D20</color>
     <color name="alert_bg">#FEF3F2</color>
     <color name="alert_border">#FECDCA</color>
-    <color name="pill_ok_bg">#E6F4EA</color>
-    <color name="pill_off_bg">#F1F3F6</color>
-    <color name="pill_sel_bg">#E8F0FE</color>
+    <color name="pill_ok_bg">#E0F7EC</color>
+    <color name="pill_off_bg">#EAF2FD</color>
+    <color name="pill_sel_bg">#E1EEFE</color>
 </resources>

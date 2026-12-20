@@ -232,12 +232,44 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
     fun dispatch(
         method: String, uri: String, params: Map<String, String>, body: JSONObject
     ): Resp {
+        val prefs = svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
+        // Pause: the user can suspend the agent without unpairing.
+        if (prefs.getBoolean("paused", false) && uri != "/health") {
+            val r = jsonResp(423, svc.err("paused by user"))
+            logActivity(method, uri, r.status)
+            return r
+        }
+        // Per-agent permission gates set by the user in Setup.
+        val gate = when {
+            uri.startsWith("/sms") -> "perm_sms" to "SMS"
+            uri.startsWith("/call") -> "perm_calls" to "Calls"
+            uri.startsWith("/files") -> "perm_files" to "Files"
+            uri == "/camera" || uri == "/record" -> "perm_media" to "Camera & mic"
+            uri.startsWith("/notifications") -> "perm_notifications" to "Notifications"
+            else -> null
+        }
+        if (gate != null && !prefs.getBoolean(gate.first, true)) {
+            val r = jsonResp(403, svc.err("${gate.second} is turned off for the agent in SoniaLink Setup"))
+            logActivity(method, uri, r.status)
+            return r
+        }
+        val started = System.currentTimeMillis()
         val resp = try {
             route(method, uri, params, body)
         } catch (e: Exception) {
             Log.w(BridgeAccessibilityService.TAG, "dispatch $uri failed", e)
             jsonResp(500, svc.err("failed: ${e.message}"))
         }
+        // Stats: commands today, approximate bytes, last processing time.
+        val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        val ed = prefs.edit()
+        if (prefs.getString("stats_day", "") != today) {
+            ed.putString("stats_day", today).putInt("stats_cmds", 0).putLong("stats_bytes", 0)
+        }
+        ed.putInt("stats_cmds", prefs.getInt("stats_cmds", 0) + 1)
+            .putLong("stats_bytes", prefs.getLong("stats_bytes", 0) + resp.bytes.size + body.toString().length)
+            .putLong("stats_last_ms", System.currentTimeMillis() - started)
+            .apply()
         logActivity(method, uri, resp.status)
         return resp
     }
@@ -251,6 +283,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         return when (uri) {
             "/health" -> ok(tools.deviceInfo().put("service", "sonialink-v4")
                 .put("relay", if (svc.relayConnected()) "connected" else "off")
+                .put("paused", svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE).getBoolean("paused", false))
                 .put("e2e", "aes-256-gcm"))
             "/device" -> ok(tools.deviceInfo())
             "/agent-profile" -> {

@@ -18,7 +18,9 @@ import android.provider.Settings
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -47,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        applyThemeMode()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -59,6 +62,8 @@ class MainActivity : AppCompatActivity() {
             NavItem(R.id.navAbout, R.id.navAboutPill, R.id.navAboutIcon, R.id.navAboutLabel, R.id.secAbout)
         )
         fun selectNav(index: Int) {
+            findViewById<View>(R.id.secBlocked).visibility = View.GONE
+            findViewById<View>(R.id.navBar).visibility = View.VISIBLE
             val accent = getColor(R.color.accent)
             val muted = getColor(R.color.text_muted)
             navItems.forEachIndexed { i, item ->
@@ -90,6 +95,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnPair).setOnClickListener { startPairing() }
         findViewById<View>(R.id.btnDisconnect).setOnClickListener { confirmDisconnect() }
+        setupAgentControls()
         findViewById<View>(R.id.rowAccessibility).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
@@ -114,19 +120,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
 
-        val prefs = getSharedPreferences("sonialink", Context.MODE_PRIVATE)
-        val etUrl = findViewById<EditText>(R.id.etRelayUrl)
-        etUrl.setText(prefs.getString("relay_url", RelayClient.DEFAULT_URL))
-        val sw = findViewById<SwitchMaterial>(R.id.switchRelay)
-        sw.isChecked = prefs.getBoolean("relay_enabled", true)
-        sw.setOnCheckedChangeListener { _, checked ->
-            prefs.edit()
-                .putBoolean("relay_enabled", checked)
-                .putString("relay_url", etUrl.text.toString().trim())
-                .apply()
-            BridgeAccessibilityService.instance?.restartRelay()
-            refresh()
-        }
     }
 
     private var alertShown = false
@@ -157,6 +150,9 @@ class MainActivity : AppCompatActivity() {
     private fun startPairing() {
         pairCode = BridgeHttpServer.newPairCode(this)
         pairExpiry = BridgeHttpServer.pairExpiry(this)
+        // Reconnect so the hello carries the code hash even if the
+        // socket was down (e.g. right after a disconnect/token rotation).
+        BridgeAccessibilityService.instance?.restartRelay()
         pairCode?.let { BridgeAccessibilityService.instance?.announcePairCode(it) }
         refresh()
     }
@@ -191,7 +187,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("sonialink", Context.MODE_PRIVATE)
 
         val relayOn = svc?.relayConnected() == true
-        val relayEnabled = prefs.getBoolean("relay_enabled", true)
+        val relayEnabled = true
 
         findViewById<View>(R.id.dotStatus).setBackgroundResource(
             if (running && relayOn) R.drawable.bg_dot_ok else R.drawable.bg_dot_off)
@@ -206,13 +202,13 @@ class MainActivity : AppCompatActivity() {
         val tvBig = findViewById<TextView>(R.id.tvStatusBig)
         val tvSub = findViewById<TextView>(R.id.tvStatusSub)
         when {
+            prefs.getBoolean("paused", false) -> {
+                tvBig.text = "Paused"
+                tvSub.text = "Agent commands are paused. Pairing stays intact."
+            }
             !running -> {
                 tvBig.text = "Not connected"
                 tvSub.text = "Accessibility is off — turn it on so your agent can work."
-            }
-            !relayEnabled -> {
-                tvBig.text = "Relay off"
-                tvSub.text = "Turn the relay on to connect from any network."
             }
             relayOn -> {
                 tvBig.text = "Connected"
@@ -265,6 +261,24 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnDisconnect).visibility =
             if (paired && code == null) View.VISIBLE else View.GONE
+        val btnCopyCode = findViewById<View>(R.id.btnCopyCode)
+        btnCopyCode.visibility = if (code != null) View.VISIBLE else View.GONE
+        // Stats
+        val swPause = findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swPause)
+        val pausedNow = prefs.getBoolean("paused", false)
+        if (swPause.isChecked != pausedNow) swPause.isChecked = pausedNow
+        findViewById<TextView>(R.id.tvStatsCmds).text = prefs.getInt("stats_cmds", 0).toString()
+        val bytes = prefs.getLong("stats_bytes", 0)
+        findViewById<TextView>(R.id.tvStatsData).text = when {
+            bytes >= 1_000_000 -> "%.1f MB".format(bytes / 1_000_000.0)
+            bytes >= 1000 -> "${bytes / 1000} KB"
+            else -> "$bytes B"
+        }
+        val lastMs = prefs.getLong("stats_last_ms", -1)
+        findViewById<TextView>(R.id.tvStatsMs).text = if (lastMs >= 0) "$lastMs ms" else "—"
+        if (prefs.getBoolean("paused", false)) {
+            tvCountdown.text = "Agent is paused. Turn off Pause agent on Home to resume."
+        }
 
         // Checklist
         setRow(R.id.dotAccessibility, R.id.stateAccessibility, running)
@@ -273,14 +287,6 @@ class MainActivity : AppCompatActivity() {
         setRow(R.id.dotWriteSettings, R.id.stateWriteSettings, Settings.System.canWrite(this))
         setRow(R.id.dotAllFiles, R.id.stateAllFiles,
             Environment.isExternalStorageManager())
-
-        // Relay status
-        val tvRelay = findViewById<TextView>(R.id.tvRelayStatus)
-        tvRelay.text = when {
-            !prefs.getBoolean("relay_enabled", true) -> "Relay: off"
-            relayOn -> "Relay: connected — your Muse agent can reach this phone from any network."
-            else -> "Relay: connecting… (needs the Accessibility service ON)"
-        }
 
         // Activity log
         val log = svc?.serverLog() ?: emptyList()
@@ -294,6 +300,182 @@ class MainActivity : AppCompatActivity() {
         val state = findViewById<TextView>(stateId)
         state.text = if (on) "ON" else "OFF"
         state.setTextColor(getColor(if (on) R.color.ok else R.color.danger))
+    }
+
+    private fun applyThemeMode() {
+        val mode = getSharedPreferences("sonialink", MODE_PRIVATE).getString("theme_mode", "system")
+        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+            when (mode) {
+                "light" -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
+                "dark" -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+                else -> androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            }
+        )
+    }
+
+    private fun setupAgentControls() {
+        val prefs = getSharedPreferences("sonialink", MODE_PRIVATE)
+        val rg = findViewById<android.widget.RadioGroup>(R.id.rgTheme)
+        rg.check(
+            when (prefs.getString("theme_mode", "system")) {
+                "light" -> R.id.rbThemeLight
+                "dark" -> R.id.rbThemeDark
+                else -> R.id.rbThemeSystem
+            }
+        )
+        rg.setOnCheckedChangeListener { _, id ->
+            val mode = when (id) {
+                R.id.rbThemeLight -> "light"
+                R.id.rbThemeDark -> "dark"
+                else -> "system"
+            }
+            prefs.edit().putString("theme_mode", mode).apply()
+            applyThemeMode()
+        }
+        val swPause = findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swPause)
+        swPause.isChecked = prefs.getBoolean("paused", false)
+        swPause.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean("paused", on).apply()
+            BridgeAccessibilityService.instance?.updateConnectionNotification()
+            Toast.makeText(this, if (on) "Agent paused" else "Agent resumed", Toast.LENGTH_SHORT).show()
+            refresh()
+        }
+        val perms = listOf(
+            R.id.swPermSms to "perm_sms", R.id.swPermCalls to "perm_calls",
+            R.id.swPermFiles to "perm_files", R.id.swPermMedia to "perm_media",
+            R.id.swPermNotif to "perm_notifications"
+        )
+        for ((id, key) in perms) {
+            val sw = findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(id)
+            sw.isChecked = prefs.getBoolean(key, true)
+            sw.setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply() }
+        }
+        val swConn = findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.swConnNotif)
+        swConn.isChecked = prefs.getBoolean("conn_notif", true)
+        swConn.setOnCheckedChangeListener { _, on ->
+            prefs.edit().putBoolean("conn_notif", on).apply()
+            BridgeAccessibilityService.instance?.updateConnectionNotification()
+        }
+        findViewById<View>(R.id.btnBlocklist).setOnClickListener { editBlocklist() }
+        findViewById<View>(R.id.btnCopyCode).setOnClickListener {
+            val code = pairCode ?: return@setOnClickListener
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("SoniaLink pairing", code))
+            Toast.makeText(this, "Pairing code copied", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<View>(R.id.btnCopyLog).setOnClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                "SoniaLink activity", findViewById<TextView>(R.id.tvLog).text))
+            Toast.makeText(this, "Activity log copied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun editBlocklist() {
+        // Settings-style screen: app icon, name, toggle. No popup.
+        showSection(R.id.secBlocked)
+        findViewById<View>(R.id.btnBlockedBack).setOnClickListener { showSection(R.id.secSetup) }
+        val container = findViewById<LinearLayout>(R.id.llBlockedApps)
+        container.removeAllViews()
+        val prefs = getSharedPreferences("sonialink", MODE_PRIVATE)
+        val blocked = (prefs.getString("custom_blocklist", "") ?: "")
+            .split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableSet()
+        val pm = packageManager
+        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+            .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(intent, 0)
+            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+            .distinctBy { it.first }
+            .filter { (pkg, _) ->
+                runCatching {
+                    val flags = pm.getApplicationInfo(pkg, 0).flags
+                    flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 &&
+                        pkg != packageName
+                }.getOrDefault(false)
+            }
+            .sortedBy { it.second.lowercase() }
+        val dp = resources.displayMetrics.density
+        fun save() = prefs.edit().putString("custom_blocklist", blocked.joinToString("\n")).apply()
+        for ((index, app) in apps.withIndex()) {
+            val (pkg, label) = app
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, (12 * dp).toInt(), 0, (12 * dp).toInt())
+            }
+            val icon = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams((46 * dp).toInt(), (46 * dp).toInt())
+                runCatching { setImageDrawable(pm.getApplicationIcon(pkg)) }
+            }
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding((14 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            }
+            texts.addView(TextView(this).apply {
+                text = label
+                textSize = 16f
+                setTextColor(getColor(R.color.text_primary))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            texts.addView(TextView(this).apply {
+                // Banking apps are always blocked; others show size,
+                // like Samsung Settings → Apps.
+                text = if (BridgeAccessibilityService.isBankingPackage(pkg) ||
+                    BridgeAccessibilityService.isBankingLabel(label)) {
+                    "Always blocked · banking"
+                } else runCatching {
+                    val bytes = java.io.File(pm.getApplicationInfo(pkg, 0).sourceDir).length()
+                    if (bytes >= 1_000_000) "%.2f MB".format(bytes / 1_000_000.0)
+                    else "${bytes / 1000} KB"
+                }.getOrDefault(pkg)
+                textSize = 12f
+                setTextColor(getColor(R.color.text_muted))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            val banking = BridgeAccessibilityService.isBankingPackage(pkg) ||
+                BridgeAccessibilityService.isBankingLabel(label)
+            val sw = com.google.android.material.switchmaterial.SwitchMaterial(this).apply {
+                isChecked = banking || blocked.contains(pkg)
+                isEnabled = !banking
+                setOnCheckedChangeListener { _, on ->
+                    if (on) blocked.add(pkg) else blocked.remove(pkg)
+                    save()
+                }
+            }
+            row.addView(icon); row.addView(texts); row.addView(sw)
+            row.setOnClickListener { if (!banking) sw.isChecked = !sw.isChecked }
+            container.addView(row)
+            if (index < apps.lastIndex) {
+                container.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, (1 * dp).toInt().coerceAtLeast(1))
+                    setBackgroundColor(getColor(R.color.border))
+                })
+            }
+        }
+        if (apps.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = "No user-installed apps found."
+                setPadding(0, (16 * dp).toInt(), 0, (16 * dp).toInt())
+                setTextColor(getColor(R.color.text_muted))
+            })
+        }
+    }
+
+    private fun showSection(sectionId: Int) {
+        val sections = listOf(
+            R.id.secHome, R.id.secPairing, R.id.secSetup,
+            R.id.secActivity, R.id.secAbout, R.id.secBlocked
+        )
+        for (id in sections) {
+            findViewById<View>(id).visibility = if (id == sectionId) View.VISIBLE else View.GONE
+        }
+        // Blocked apps is its own screen: no bottom navigation there.
+        findViewById<View>(R.id.navBar).visibility =
+            if (sectionId == R.id.secBlocked) View.GONE else View.VISIBLE
     }
 
     private fun confirmDisconnect() {
@@ -337,18 +519,25 @@ class MainActivity : AppCompatActivity() {
             val size = 224
             val out = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(out)
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val paint = android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+            val center = size / 2f
+            val radius = size / 2f
+            // Round frame filled by the picture, like the Windows cursor.
             canvas.save()
             val path = android.graphics.Path().apply {
-                addCircle(size / 2f, size / 2f, size / 2f, android.graphics.Path.Direction.CW)
+                addCircle(center, center, radius, android.graphics.Path.Direction.CW)
             }
             canvas.clipPath(path)
-            val scale = maxOf(size.toFloat() / src.width, size.toFloat() / src.height)
+            // Fill the round frame edge to edge, face centered in the
+            // upper half so the head clears the top curve.
+            val scale = (radius * 2f * 1.12f) / src.width
             val w = src.width * scale
             val h = src.height * scale
+            val top = center - h * 0.42f
             canvas.drawBitmap(
                 src, null,
-                android.graphics.RectF((size - w) / 2f, (size - h) / 2f, (size + w) / 2f, (size + h) / 2f),
+                android.graphics.RectF(center - w / 2f, top, center + w / 2f, top + h),
                 paint
             )
             canvas.restore()

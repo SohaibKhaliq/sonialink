@@ -197,7 +197,17 @@ In the app: **Pairing → Disconnect agent**. This wipes the pairing keys, token
 
 ### Relay choice
 
-The app defaults to `wss://relay.zentacode.com/ws`. If you run your own relay, set its `wss://…/ws` URL in the app under **Setup → Relay**, and set `SONIALINK_RELAY=https://your-relay` for the client.
+The app connects to its built-in relay (`wss://relay.zentacode.com/ws`) automatically — there is no relay switch or URL field in the app. Self-hosters can point the app at their own relay by changing `DEFAULT_URL` in `RelayClient.kt` and setting `SONIALINK_RELAY=https://your-relay` for the client.
+
+## Safety controls in the app
+
+- **Pause agent** (Home): instantly refuses every agent command (HTTP 423) while keeping the pairing intact.
+- **Agent permissions** (Setup): per-capability switches for SMS, Calls, Files, Camera & mic, Notifications — off means the bridge refuses those commands (HTTP 403).
+- **Blocked apps** (Setup): a Settings-style list of your installed apps with toggles. **Banking and payment apps are always blocked by default** — detected by package and app name, for any country or region — and cannot be unblocked.
+- **Connection notification**: while an agent is connected, a persistent notification shows which agent is connected, with a Pause/Resume action. It can be turned off in Setup.
+- **Agent identity**: the app header and the on-screen cursor show the connected agent's own name and round profile picture — never a generic placeholder.
+- **Appearance**: light, dark, or system-default theme in the app's icon palette.
+- **Stats**: commands today, data today, and last-command latency on the Home screen.
 
 ## What your agent can do
 

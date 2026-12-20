@@ -43,10 +43,48 @@ class BridgeAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile var instance: BridgeAccessibilityService? = null
         const val TAG = "SoniaLink"
+        // Banking & payment apps are ALWAYS blocked, by default, for
+        // every agent — the user cannot unblock these.
         val BLOCKED_PREFIXES = listOf(
             "com.meezanbank", "pk.com.meezan", "com.jazzcash", "com.easypaisa",
-            "com.google.android.apps.wallet", "com.paypal", "com.stripe"
+            "com.google.android.apps.wallet", "com.paypal", "com.stripe",
+            "com.hbl", "com.ubl", "com.mcb", "com.bankalfalah", "com.alfalah",
+            "com.faysalbank", "com.jsbank", "com.askaribank", "com.soneribank",
+            "com.habibmetro", "com.alliedbank", "com.nbp", "com.scb",
+            "com.sadapay", "com.nayapay", "com.wise", "com.transferwise",
+            "com.revolut", "com.binance", "com.coinbase", "com.raast",
+            "com.kuickpay", "com.payfast", "com.samsung.android.spay",
+            "com.google.android.apps.nbu.paisa", "in.org.npci",
+            "pk.com.telenor.phoenix", "com.techlogix.mobilinkcustomer",
+            "pk.upaisa", "com.ofss.tx"
         )
+        // Package-name signals for banking/finance apps not listed above.
+        val BANKING_KEYWORDS = listOf(
+            "bank", "jazzcash", "easypaisa", "sadapay", "nayapay",
+            "paypal", "meezan", "alfalah", "faysal", "askari", "soneri",
+            "habib", "raast", "kuickpay", "payfast", "binance", "revolut",
+            "upaisa", "paisa", "wallet", "phoenix"
+        )
+        // App-label signals: catches banking apps from any country or
+        // region whose package name gives nothing away.
+        val BANKING_LABEL_KEYWORDS = listOf(
+            "bank", "jazzcash", "easypaisa", "upaisa", "meezan", "paypal",
+            "sadapay", "nayapay", "wallet", "binance", "revolut", "wise",
+            "alfalah", "faysal", "askari", "soneri", "habib", "raast",
+            "hbl", "ubl", "mcb", "payfast", "kuickpay", "banco", "banque",
+            "sparkasse", "volksbank", "caixa", "banc"
+        )
+
+        fun isBankingPackage(pkg: String): Boolean {
+            val p = pkg.lowercase()
+            if (BLOCKED_PREFIXES.any { p.startsWith(it) }) return true
+            return BANKING_KEYWORDS.any { p.contains(it) }
+        }
+
+        fun isBankingLabel(label: String): Boolean {
+            val l = label.lowercase()
+            return BANKING_LABEL_KEYWORDS.any { l.contains(it) }
+        }
     }
 
     private var server: BridgeHttpServer? = null
@@ -64,7 +102,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         runCatching {
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
             val density = resources.displayMetrics.density
-            cursorSizePx = (56 * density).toInt()
+            cursorSizePx = (64 * density).toInt()
             val iv = ImageView(this).apply {
                 setImageBitmap(buildCursorBitmap())
                 alpha = 0f
@@ -89,8 +127,9 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Cursor artwork: the connected agent's avatar in a ring with a pointer
-     * arrow. Falls back to the bundled generic cursor when no profile yet.
+     * Cursor artwork: only the connected agent's full picture — no crop,
+     * no arrow. The whole image fits inside the frame with rounded
+     * corners, so the user sees exactly which agent is driving.
      */
     private fun buildCursorBitmap(): Bitmap {
         val size = 224
@@ -101,33 +140,32 @@ class BridgeAccessibilityService : AccessibilityService() {
             BitmapFactory.decodeFile(avatarFile.absolutePath)
         } else null
         if (src != null) {
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            val center = size / 2f
+            val radius = size / 2f - 8f
+            // Round frame, picture fills it: scale so the picture covers
+            // the circle's width, centered — the face stays fully visible.
             canvas.save()
             val path = Path().apply {
-                addCircle(size / 2f, size / 2f, size / 2f - 10f, Path.Direction.CW)
+                addCircle(center, center, radius, Path.Direction.CW)
             }
             canvas.clipPath(path)
-            val scale = maxOf(size.toFloat() / src.width, size.toFloat() / src.height)
+            // Fill the round frame edge to edge, face centered in the
+            // upper half so the head clears the top curve.
+            val scale = (radius * 2f * 1.12f) / src.width
             val w = src.width * scale
             val h = src.height * scale
+            val top = center - h * 0.42f
             canvas.drawBitmap(
                 src, null,
-                RectF((size - w) / 2f, (size - h) / 2f, (size + w) / 2f, (size + h) / 2f),
+                RectF(center - w / 2f, top, center + w / 2f, top + h),
                 paint
             )
             canvas.restore()
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 9f
-            paint.color = android.graphics.Color.parseColor("#2F6FED")
-            canvas.drawCircle(size / 2f, size / 2f, size / 2f - 8f, paint)
-            paint.style = Paint.Style.FILL
-            paint.color = android.graphics.Color.WHITE
-            val arrow = Path().apply {
-                moveTo(128f, 120f); lineTo(128f, 196f); lineTo(150f, 176f)
-                lineTo(166f, 206f); lineTo(182f, 198f); lineTo(166f, 168f)
-                lineTo(196f, 168f); close()
-            }
-            canvas.drawPath(arrow, paint)
+            paint.strokeWidth = 8f
+            paint.color = android.graphics.Color.parseColor("#1B7FE0")
+            canvas.drawCircle(center, center, radius, paint)
             return out
         }
         // No generic fallback: the cursor shows only the connected
@@ -135,15 +173,15 @@ class BridgeAccessibilityService : AccessibilityService() {
         return out
     }
 
-    /** Move the avatar cursor so its arrow tip sits on (x, y); pulse on tap. */
+    /** Move the picture so its center sits on (x, y); pulse on tap. */
     fun showCursor(x: Int, y: Int, pulse: Boolean = true) {
         mainHandler.post {
             val iv = cursorView ?: return@post
             val params = cursorParams ?: return@post
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
-            // Arrow tip is at ~62% across, ~58% down the 180px artwork.
-            params.x = (x - cursorSizePx * 0.62).toInt().coerceAtLeast(0)
-            params.y = (y - cursorSizePx * 0.58).toInt().coerceAtLeast(0)
+            // Picture center sits on the tap point.
+            params.x = (x - cursorSizePx / 2).coerceAtLeast(0)
+            params.y = (y - cursorSizePx / 2).coerceAtLeast(0)
             runCatching { wm.updateViewLayout(iv, params) }
             iv.animate().cancel()
             iv.alpha = 1f
@@ -214,6 +252,74 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Tell the user which agent just paired, so a wrong agent is obvious. */
+    fun notifyAgentConnected(name: String) {
+        runCatching {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(
+                NotificationChannel("sonialink_alerts", "SoniaLink alerts",
+                    NotificationManager.IMPORTANCE_HIGH))
+            val pi = PendingIntent.getActivity(
+                this, 8,
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val n = NotificationCompat.Builder(this, "sonialink_alerts")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Agent connected")
+                .setContentText("$name is now paired with this phone.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(7002, n)
+        }
+    }
+
+    /**
+     * Persistent status notification while an agent is connected, so the
+     * user always knows the phone is reachable. Dismissible via the
+     * Setup toggle; carries a Pause/Resume action.
+     */
+    fun updateConnectionNotification() {
+        runCatching {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val prefs = getSharedPreferences("sonialink", MODE_PRIVATE)
+            val show = prefs.getBoolean("conn_notif", true) &&
+                prefs.getBoolean("paired_once", false) && relayConnected()
+            if (!show) {
+                nm.cancel(7003)
+                return
+            }
+            nm.createNotificationChannel(
+                NotificationChannel("sonialink_status", "SoniaLink status",
+                    NotificationManager.IMPORTANCE_LOW))
+            val paused = prefs.getBoolean("paused", false)
+            val name = BridgeHttpServer.agentName(this)
+            val openPi = PendingIntent.getActivity(
+                this, 9,
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val pausePi = PendingIntent.getBroadcast(
+                this, 10,
+                Intent("com.zentacode.sonialink.TOGGLE_PAUSE").setPackage(packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val n = NotificationCompat.Builder(this, "sonialink_status")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(if (paused) "$name is paused" else "$name is connected")
+                .setContentText(
+                    if (paused) "Agent commands are paused. Tap Resume to continue."
+                    else "Your Muse agent can use this phone right now.")
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setOngoing(true)
+                .setContentIntent(openPi)
+                .addAction(0, if (paused) "Resume" else "Pause", pausePi)
+                .build()
+            nm.notify(7003, n)
+        }
+    }
+
     override fun onUnbind(intent: Intent?): Boolean {
         notifyServiceOff()
         return super.onUnbind(intent)
@@ -238,7 +344,21 @@ class BridgeAccessibilityService : AccessibilityService() {
     override fun onInterrupt() { Log.w(TAG, "service interrupted") }
 
     fun currentPackage(): String = rootInActiveWindow?.packageName?.toString() ?: ""
-    fun isBlocked(pkg: String): Boolean = BLOCKED_PREFIXES.any { pkg.startsWith(it) }
+    fun isBlocked(pkg: String): Boolean {
+        if (isBankingPackage(pkg)) return true
+        // Banking apps from any country: the visible app name gives
+        // them away even when the package name does not.
+        val label = runCatching {
+            packageManager.getApplicationLabel(
+                packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault("")
+        if (label.isNotEmpty() && isBankingLabel(label)) return true
+        // User's own additions (Setup → Blocked apps), one package per line.
+        val custom = getSharedPreferences("sonialink", MODE_PRIVATE)
+            .getString("custom_blocklist", "") ?: ""
+        return custom.split("\n", ",").map { it.trim() }
+            .filter { it.isNotEmpty() }.any { pkg == it || pkg.startsWith(it) }
+    }
 
     /**
      * Serialize the active window's node tree. Password values are masked.

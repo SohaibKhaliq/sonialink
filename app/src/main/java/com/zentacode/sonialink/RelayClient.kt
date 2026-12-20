@@ -54,7 +54,8 @@ class RelayClient(
     }
 
     fun startIfEnabled() {
-        if (prefs.getBoolean("relay_enabled", true)) connect()
+        // The relay is fixed and always on; there is no user switch.
+        connect()
     }
 
     fun restart() {
@@ -82,8 +83,7 @@ class RelayClient(
 
     private fun connect() {
         if (stopped) return
-        val url = prefs.getString("relay_url", DEFAULT_URL)?.trim().orEmpty()
-            .ifEmpty { DEFAULT_URL }
+        val url = DEFAULT_URL
         Log.i(BridgeAccessibilityService.TAG, "relay connecting to $url")
         val request = Request.Builder().url(url).build()
         ws = http.newWebSocket(request, object : WebSocketListener() {
@@ -99,6 +99,7 @@ class RelayClient(
                 }
                 webSocket.send(hello.toString())
                 Log.i(BridgeAccessibilityService.TAG, "relay connected")
+                svc.updateConnectionNotification()
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -108,11 +109,13 @@ class RelayClient(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 connected = false
+                svc.updateConnectionNotification()
                 scheduleReconnect()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
+                svc.updateConnectionNotification()
                 Log.w(BridgeAccessibilityService.TAG, "relay failure: ${t.message}")
                 scheduleReconnect()
             }
@@ -120,7 +123,7 @@ class RelayClient(
     }
 
     private fun scheduleReconnect() {
-        if (stopped || !prefs.getBoolean("relay_enabled", true)) return
+        if (stopped) return
         val delay = backoffSec
         backoffSec = (backoffSec * 2).coerceAtMost(60)
         runCatching {
@@ -140,6 +143,7 @@ class RelayClient(
                         svc, msg.optString("agentName"), msg.optString("avatarB64")
                     )
                     svc.refreshCursorArtwork()
+                    svc.notifyAgentConnected(BridgeHttpServer.agentName(svc))
                 }
                 val out = if (result != null) {
                     result.put("type", "pair-accept")
