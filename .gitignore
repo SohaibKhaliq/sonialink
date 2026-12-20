@@ -1,0 +1,9 @@
+node_modules/
+*.log
+.DS_Store
+local.properties
+.gradle/
+build/
+app/build/
+keys/
+*.json.key
