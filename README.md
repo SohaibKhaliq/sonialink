@@ -12,6 +12,13 @@ while you stay in control.
 
 ![How SoniaLink works](docs/how-it-works.png)
 
+**To set up, copy and paste this into a message to your Muse agent:**
+
+```text
+Follow these instructions to connect to my phone with SoniaLink: https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f
+When you are ready, ask me for the 6-digit code.
+```
+
 ## Screenshots
 
 | Home — your agent, connected | Agent cursor on screen | Blocked apps |
@@ -63,7 +70,7 @@ phone, your agent and your laptop never need to share a network.
 Your agent and your phone pair with a 6-digit code (only its SHA-256 hash
 ever travels). They exchange keys with ECDH P-256, derive a shared key
 with HKDF-SHA256, and encrypt every command and response with AES-256-GCM.
-The relay at `relay.zentacode.com` only forwards ciphertext — it never
+The built-in relay only forwards ciphertext — it never
 sees your screen, your messages, or your commands. The app connects to
 its built-in relay automatically; there is nothing to configure.
 
