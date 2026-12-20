@@ -136,6 +136,10 @@ costs well under a megabyte — no screen streaming.
 - `.github/workflows/` — CI: every push to `main` builds and releases
   the APK
 
+## Support
+
+SoniaLink is free to use. If it helps you, you can support its development on Patreon: **https://www.patreon.com/SohaibKhaliq**
+
 ## Contributing
 
 **Issues and pull requests are welcome.** Open an issue for bugs or
