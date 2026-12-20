@@ -5,12 +5,12 @@ plugins {
 
 android {
     namespace = "com.zentacode.sonialink"
-    compileSdk = 37
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.zentacode.sonialink"
         minSdk = 30
-        targetSdk = 37
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
     }
