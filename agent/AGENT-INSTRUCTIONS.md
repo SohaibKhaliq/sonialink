@@ -3,7 +3,7 @@
 Paste this to your Muse agent. It explains how to pair with the SoniaLink
 Android app and drive the phone through the end-to-end encrypted relay.
 
-> SoniaLink is an open-source community project, not an official Muse app.
+> SoniaLink is a third-party application built by Sohaib Khaliq (ZentaCode). It has no affiliation with Meta and is not an official Muse application. It is not endorsed by, sponsored by, or connected to Meta in any way.
 
 ## What you (the agent) need
 
