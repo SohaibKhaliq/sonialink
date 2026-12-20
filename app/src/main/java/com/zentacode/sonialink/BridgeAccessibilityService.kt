@@ -340,7 +340,10 @@ class BridgeAccessibilityService : AccessibilityService() {
     fun announcePairCode(code: String) { relay?.announce(code) }
     fun serverLog(): List<String> = server?.activitySnapshot() ?: emptyList()
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) { /* tree is pulled on demand */ }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Wake any /ui/wait long-poll so it can re-check the tree hash.
+        synchronized(uiLock) { uiLock.notifyAll() }
+    }
     override fun onInterrupt() { Log.w(TAG, "service interrupted") }
 
     fun currentPackage(): String = rootInActiveWindow?.packageName?.toString() ?: ""
@@ -372,14 +375,107 @@ class BridgeAccessibilityService : AccessibilityService() {
         val out = JSONObject()
         out.put("package", currentPackage())
         val nodes = JSONArray()
-        if (root != null) walk(root, nodes, 0, compact)
+        if (root != null) walk(root, nodes, 0, compact, "0")
         out.put("nodes", nodes)
         val md = java.security.MessageDigest.getInstance("MD5")
         out.put("hash", md.digest(nodes.toString().toByteArray()).joinToString("") { "%02x".format(it) })
         return out
     }
 
-    private fun walk(node: AccessibilityNodeInfo, acc: JSONArray, depth: Int, compact: Boolean) {
+    // ---- UI delta + long-poll wait (speed) ----
+
+    private val uiStateLock = Any()
+    private val uiLock = Object()
+    @Volatile private var lastSentHash: String? = null
+    private var lastSentNodes: Map<String, String> = emptyMap()
+    private var lastSentCompact = true
+
+    private fun nodeMapOf(tree: JSONObject): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        val nodes = tree.optJSONArray("nodes") ?: return map
+        for (i in 0 until nodes.length()) {
+            val nd = nodes.optJSONObject(i) ?: continue
+            val p = nd.optString("path")
+            if (p.isNotEmpty()) map[p] = nd.toString()
+        }
+        return map
+    }
+
+    /** Caller must hold uiStateLock. */
+    private fun storeLastSentLocked(tree: JSONObject, compact: Boolean) {
+        lastSentHash = tree.optString("hash")
+        lastSentNodes = nodeMapOf(tree)
+        lastSentCompact = compact
+    }
+
+    /** Caller must hold uiStateLock. Delta form when base matches the last sent tree. */
+    private fun deltaOrFullLocked(tree: JSONObject, compact: Boolean, base: String?): JSONObject {
+        val hash = tree.optString("hash")
+        val canDelta = base != null && base == lastSentHash &&
+            compact == lastSentCompact && lastSentNodes.isNotEmpty()
+        val out: JSONObject
+        if (canDelta) {
+            val newMap = nodeMapOf(tree)
+            val changed = JSONArray()
+            for ((p, s) in newMap) if (lastSentNodes[p] != s) changed.put(JSONObject(s))
+            val removed = JSONArray()
+            for (p in lastSentNodes.keys) if (!newMap.containsKey(p)) removed.put(p)
+            out = JSONObject().put("delta", true).put("hash", hash)
+                .put("package", tree.optString("package"))
+                .put("changed", changed).put("removed", removed)
+        } else {
+            out = tree
+        }
+        storeLastSentLocked(tree, compact)
+        return out
+    }
+
+    /**
+     * /ui response with speed options: knownHash match -> tiny unchanged
+     * reply (legacy behaviour); base == last sent hash -> delta of
+     * changed/removed nodes keyed by node path; otherwise the full tree.
+     */
+    fun uiResponse(compact: Boolean, base: String?, knownHash: String?): JSONObject {
+        val tree = treeJson(compact)
+        val hash = tree.optString("hash")
+        synchronized(uiStateLock) {
+            if (knownHash != null && knownHash == hash) {
+                storeLastSentLocked(tree, compact)
+                return ok().put("unchanged", true).put("hash", hash)
+            }
+            return deltaOrFullLocked(tree, compact, base)
+        }
+    }
+
+    /**
+     * Long-poll: return as soon as the UI hash differs from sinceHash
+     * (with the full or delta tree), or {changed:false} on timeout.
+     * Accessibility events wake the loop; hash recompute is throttled
+     * to at most every 150 ms.
+     */
+    fun uiWait(sinceHash: String?, timeoutMs: Long, compact: Boolean, base: String?): JSONObject {
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(0, 25_000)
+        var lastCompute = 0L
+        while (true) {
+            val now = System.currentTimeMillis()
+            if (lastCompute > 0 && now - lastCompute < 150) {
+                synchronized(uiLock) { uiLock.wait(150 - (now - lastCompute)) }
+            }
+            val tree = treeJson(compact)
+            lastCompute = System.currentTimeMillis()
+            val hash = tree.optString("hash")
+            if (sinceHash.isNullOrEmpty() || hash != sinceHash) {
+                synchronized(uiStateLock) {
+                    return deltaOrFullLocked(tree, compact, base).put("changed", true)
+                }
+            }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) return JSONObject().put("changed", false).put("hash", hash)
+            synchronized(uiLock) { uiLock.wait(minOf(remaining, 200L)) }
+        }
+    }
+
+    private fun walk(node: AccessibilityNodeInfo, acc: JSONArray, depth: Int, compact: Boolean, path: String) {
         if (depth > 40) return
         val text = if (node.isPassword) "***" else (node.text?.toString() ?: "")
         val desc = node.contentDescription?.toString() ?: ""
@@ -397,9 +493,10 @@ class BridgeAccessibilityService : AccessibilityService() {
             o.put("editable", node.isEditable)
             o.put("focused", node.isFocused)
             o.put("bounds", JSONArray(listOf(b.left, b.top, b.right, b.bottom)))
+            o.put("path", path)
             acc.put(o)
         }
-        for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, acc, depth + 1, compact) }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, acc, depth + 1, compact, "$path/$i") }
     }
 
     private fun findByText(root: AccessibilityNodeInfo, needle: String): AccessibilityNodeInfo? {
@@ -705,6 +802,67 @@ class BridgeAccessibilityService : AccessibilityService() {
                         val baos = ByteArrayOutputStream()
                         if (png) sw.compress(Bitmap.CompressFormat.PNG, 100, baos)
                         else sw.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), baos)
+                        bytes = baos.toByteArray()
+                        sw.recycle()
+                    }
+                    runCatching { result.hardwareBuffer.close() }
+                    latch.countDown()
+                }
+                override fun onFailure(errorCode: Int) {
+                    Log.w(TAG, "screenshot failed: $errorCode"); latch.countDown()
+                }
+            })
+        latch.await(10, TimeUnit.SECONDS)
+        return bytes
+    }
+
+    /**
+     * Screenshot with speed options: format jpeg|webp|png, quality,
+     * scale (0.25–1.0 of the captured bitmap), region crop in device px
+     * {x,y,w,h}. With scale == null and region == null this matches the
+     * legacy behaviour (resize to maxW wide).
+     */
+    fun screenshotEx(format: String, quality: Int, scale: Float?, region: IntArray?, maxW: Int): ByteArray? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val latch = CountDownLatch(1)
+        var bytes: ByteArray? = null
+        takeScreenshot(Display.DEFAULT_DISPLAY, shotExecutor,
+            object : TakeScreenshotCallback {
+                override fun onSuccess(result: ScreenshotResult) {
+                    val bmp = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
+                    if (bmp != null) {
+                        var sw = bmp.copy(Bitmap.Config.ARGB_8888, false)
+                        bmp.recycle()
+                        if (region != null && region.size == 4) {
+                            val x = region[0].coerceIn(0, sw.width - 1)
+                            val y = region[1].coerceIn(0, sw.height - 1)
+                            val w = region[2].coerceIn(1, sw.width - x)
+                            val h = region[3].coerceIn(1, sw.height - y)
+                            val cropped = Bitmap.createBitmap(sw, x, y, w, h)
+                            sw.recycle()
+                            sw = cropped
+                        }
+                        if (scale != null) {
+                            val s = scale.coerceIn(0.25f, 1.0f)
+                            if (s < 1.0f) {
+                                val nw = (sw.width * s).toInt().coerceAtLeast(1)
+                                val nh = (sw.height * s).toInt().coerceAtLeast(1)
+                                val scaled = Bitmap.createScaledBitmap(sw, nw, nh, true)
+                                sw.recycle()
+                                sw = scaled
+                            }
+                        } else if (sw.width > maxW) {
+                            val h = (sw.height.toFloat() * maxW / sw.width).toInt()
+                            val scaled = Bitmap.createScaledBitmap(sw, maxW, h, true)
+                            sw.recycle()
+                            sw = scaled
+                        }
+                        val baos = ByteArrayOutputStream()
+                        when (format) {
+                            "png" -> sw.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                            "webp" -> sw.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality.coerceIn(30, 95), baos)
+                            else -> sw.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(30, 95), baos)
+                        }
                         bytes = baos.toByteArray()
                         sw.recycle()
                     }
