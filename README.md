@@ -38,6 +38,146 @@ Paste [`agent/AGENT-INSTRUCTIONS.md`](agent/AGENT-INSTRUCTIONS.md) to your Muse 
 
 The app connects through a relay at `wss://relay.zentacode.com/ws` (configurable in **Setup → Relay**). The relay only forwards end-to-end encrypted traffic.
 
+## Copy-paste: configure your Muse agent
+
+Copy everything inside the block below and paste it into your Muse agent's chat. Then open the SoniaLink app → **Pairing → Start pairing** and send your agent the 6-digit code. It will pair, introduce itself with its name and picture, and be able to use your phone.
+
+````text
+You are going to connect to my Android phone through SoniaLink, an end-to-end encrypted phone bridge. Follow these instructions exactly.
+
+WHAT SONIALINK IS
+- An Android app (Accessibility-based) that lets you use my phone: UI tree, taps, typing, screenshots, apps, notifications, files, camera, calls, SMS, and more.
+- Transport: my phone holds a WebSocket to a relay (default https://relay.zentacode.com). You send HTTPS requests to the relay; everything is sealed with AES-256-GCM end-to-end. The relay sees only ciphertext and hashes.
+
+SETUP
+1. Save the Node.js client at the end of this block as sonialink-client.js (Node 18+, no dependencies).
+2. I will send you a 6-digit pairing code from the app (Pairing tab). Run:
+   node sonialink-client.js pair <CODE> "<your agent name>" <avatar.jpg>
+   Use your own display name and a small avatar image of yourself (JPEG/PNG). The phone shows your name and picture in the app header and as the on-screen cursor, so I can see who is driving my phone. If you have no avatar file, omit it and send your profile later with the profile command.
+3. Pairing stores keys in sonialink-key.json (mode 0600). Never paste its contents in chat.
+
+CRYPTO (implemented in the client; do not reinvent)
+- ECDH P-256 keypair; codeHash = SHA-256(code) hex.
+- POST /pair {codeHash, vmPub (base64 uncompressed point), agentName, avatarB64} -> returns {token (relay token), deviceId, phonePub, iv, ct}.
+- Session key = HKDF-SHA256(ECDH(shared), salt = deviceId UTF-8, info = "sonialink-e2e-v1", L = 32).
+- Decrypt {iv, ct} with AES-256-GCM (AAD = deviceId bytes, tag = last 16 bytes of ct) to get {token} (bridge token).
+- Commands: POST /cmd with header x-relay-token, body = AES-256-GCM envelope of {token, method, path, query:{}, body:{}}. query and body MUST be JSON objects, not strings. Response envelope decrypts to {status, mime, bodyB64}.
+
+USING THE PHONE
+- Health:        node sonialink-client.js cmd GET /health
+- Read screen:   node sonialink-client.js cmd GET /ui
+- Screenshot:    node sonialink-client.js screenshot out.jpg
+- Tap:           node sonialink-client.js cmd POST /tap '{"text":"Settings"}'  (or {"x":540,"y":1200} or {"id":"..."})
+- Type:          node sonialink-client.js cmd POST /type '{"text":"hello"}'
+- Keys:          node sonialink-client.js cmd POST /key '{"key":"BACK"}'  (BACK, HOME, RECENTS, NOTIFICATIONS, ...)
+- Open app:      node sonialink-client.js cmd POST /launch '{"package":"com.whatsapp"}'
+- Scroll/swipe:  POST /scroll {"direction":"down"}, POST /swipe {"x1":..,"y1":..,"x2":..,"y2":..}
+- Notifications: GET /notifications; Files: /files list/read/write; Camera: /camera photo; more routes exist (apps, contacts, calendar, sms, call, alarm, volume, brightness, flashlight, clipboard, location).
+- Update your profile anytime: node sonialink-client.js profile "<name>" avatar.jpg
+
+RULES
+- Banking/payment apps are blocked in the app. The bridge cannot unlock the phone.
+- If commands return "phone offline", wait and retry — the phone reconnects automatically. If Accessibility is off, the app tells me to turn it on; you cannot bypass that.
+- Confirm with me before sending messages, paying, or deleting anything.
+- I can disconnect you anytime from the app (Pairing -> Disconnect agent); after that, pairing must be redone with a fresh code.
+
+CLIENT CODE (save as sonialink-client.js)
+// SoniaLink reference client for Muse agents (Node.js 18+, no dependencies).
+//
+// Usage:
+//   node sonialink-client.js pair <6-digit-code> [agentName] [avatar.jpg]
+//   node sonialink-client.js cmd GET /health
+//   node sonialink-client.js cmd POST /tap '{"text":"Settings"}'
+//   node sonialink-client.js screenshot out.jpg
+//   node sonialink-client.js profile <agentName> [avatar.jpg]
+//
+// Keys are stored in ./sonialink-key.json (mode 0600). Never paste its
+// contents in chat. Set SONIALINK_RELAY to use your own relay.
+
+const crypto = require("crypto");
+const fs = require("fs");
+
+const RELAY = (process.env.SONIALINK_RELAY || "https://relay.zentacode.com").replace(/\/$/, "");
+const KEYFILE = process.env.SONIALINK_KEYFILE || "sonialink-key.json";
+
+function loadKey() {
+  return JSON.parse(fs.readFileSync(KEYFILE, "utf8"));
+}
+function sessionKey(k) {
+  const e = crypto.createECDH("prime256v1");
+  e.setPrivateKey(Buffer.from(k.privateKey, "base64"));
+  const shared = e.computeSecret(Buffer.from(k.phonePub, "base64"));
+  return Buffer.from(crypto.hkdfSync(
+    "sha256", shared, Buffer.from(k.deviceId), Buffer.from("sonialink-e2e-v1"), 32));
+}
+function enc(key, deviceId, obj) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+  c.setAAD(Buffer.from(deviceId));
+  const ct = Buffer.concat([c.update(JSON.stringify(obj), "utf8"), c.final(), c.getAuthTag()]);
+  return { iv: iv.toString("base64"), ct: ct.toString("base64") };
+}
+function dec(key, deviceId, env) {
+  const raw = Buffer.from(env.ct, "base64");
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(env.iv, "base64"));
+  d.setAAD(Buffer.from(deviceId));
+  d.setAuthTag(raw.subarray(raw.length - 16));
+  return JSON.parse(Buffer.concat([d.update(raw.subarray(0, raw.length - 16)), d.final()]).toString());
+}
+async function post(path, body, headers = {}) {
+  const r = await fetch(RELAY + path, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  return r.json();
+}
+
+async function pair(code, agentName, avatarPath) {
+  const e = crypto.createECDH("prime256v1");
+  e.generateKeys();
+  const codeHash = crypto.createHash("sha256").update(code).digest("hex");
+  const body = { codeHash, vmPub: e.getPublicKey().toString("base64") };
+  if (agentName) body.agentName = agentName;
+  if (avatarPath) body.avatarB64 = fs.readFileSync(avatarPath).toString("base64");
+  const r = await post("/pair", body);
+  if (!r.ok) throw new Error("pairing failed: " + JSON.stringify(r));
+  const k = {
+    deviceId: r.deviceId,
+    privateKey: e.getPrivateKey().toString("base64"),
+    phonePub: r.phonePub,
+    relayToken: r.token,
+  };
+  const inner = dec(sessionKey(k), k.deviceId, { iv: r.iv, ct: r.ct });
+  k.token = inner.token;
+  fs.writeFileSync(KEYFILE, JSON.stringify(k), { mode: 0o600 });
+  console.log("paired with device", k.deviceId);
+}
+
+async function cmd(method, path, body = {}) {
+  const k = loadKey();
+  const key = sessionKey(k);
+  const env = enc(key, k.deviceId, { token: k.token, method, path, query: {}, body });
+  const r = await post("/cmd", env, { "x-relay-token": k.relayToken });
+  if (!r.ok || !r.ct) throw new Error("relay error: " + JSON.stringify(r));
+  const inner = dec(key, k.deviceId, r);
+  return Buffer.from(inner.bodyB64, "base64");
+}
+
+(async () => {
+  const [op, a, b, c] = process.argv.slice(2);
+  if (op === "pair") await pair(a, b, c);
+  else if (op === "cmd") console.log((await cmd(a, b, c ? JSON.parse(c) : {})).toString());
+  else if (op === "screenshot") fs.writeFileSync(a || "screenshot.jpg", await cmd("GET", "/screenshot"));
+  else if (op === "profile") {
+    const body = { name: a || "" };
+    if (b) body.avatarB64 = fs.readFileSync(b).toString("base64");
+    console.log((await cmd("POST", "/agent-profile", body)).toString());
+  } else console.log("usage: pair|cmd|screenshot|profile — see header comment");
+})().catch((e) => { console.error(e.message); process.exit(1); });
+
+````
+
 ## Configure with your Muse agent
 
 You need: the SoniaLink app on your phone (Setup all ON), and your Muse agent with Node.js 18+ available.
