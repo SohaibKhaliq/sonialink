@@ -59,7 +59,7 @@ same envelope shape; decrypted it is `{ "status": 200, "mime": "...", "bodyB64":
 
 | Path | Body | Purpose |
 |---|---|---|
-| `GET /health` | — | device info + relay state |
+| `GET /health` | — | device info + relay state + `profileMissing` |
 | `GET /ui` | query `hash` optional | compact UI tree; unchanged hash → tiny reply |
 | `GET /screenshot` | — | 720px JPEG screenshot |
 | `POST /tap` | `{text}` or `{id}` or `{x,y}` | tap |
@@ -88,6 +88,14 @@ Newer app versions include a `caps` object in the `/health` response:
 Check for it once after pairing; older versions simply omit it and
 everything below falls back to the classic behaviour. All of this
 lives inside the E2E plaintext — the relay still sees only ciphertext.
+
+**Agent profile:** always pair with your name and avatar, and keep
+them sent. `/health` also reports `"profileMissing": true` when the
+phone is paired but no agent avatar is stored; until a profile lands
+the app can only show a ring placeholder where your picture belongs
+(header and tap cursor). The reference client self-heals by
+re-sending the profile once when it sees `profileMissing`; any client
+can do the same with `POST /agent-profile` `{"name","avatarB64"}`.
 
 - **Batch** (`caps.batch`): `POST /batch` with
   `{"actions":[{"method":"POST","path":"/tap","query":{},"body":{...},"waitMs":300}, ...]}`.

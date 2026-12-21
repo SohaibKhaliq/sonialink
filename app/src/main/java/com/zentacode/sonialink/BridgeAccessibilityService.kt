@@ -127,9 +127,11 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Cursor artwork: only the connected agent's full picture — no crop,
+     * Cursor artwork: the connected agent's full picture — no crop,
      * no arrow. The whole image fits inside the frame with rounded
      * corners, so the user sees exactly which agent is driving.
+     * Until the agent's profile arrives, a ring-only placeholder in
+     * the same frame color marks the tap point instead.
      */
     private fun buildCursorBitmap(): Bitmap {
         val size = 224
@@ -168,8 +170,16 @@ class BridgeAccessibilityService : AccessibilityService() {
             canvas.drawCircle(center, center, radius, paint)
             return out
         }
-        // No generic fallback: the cursor shows only the connected
-        // agent's picture. Until a profile arrives it stays invisible.
+        // No avatar stored yet (e.g. the agent paired without sending
+        // one): draw a ring-only placeholder so the user still sees
+        // where the agent taps. Same ring color as the picture frame;
+        // the picture replaces it as soon as a profile arrives.
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG)
+        ring.style = Paint.Style.STROKE
+        ring.strokeWidth = 8f
+        ring.color = android.graphics.Color.parseColor("#1B7FE0")
+        val center = size / 2f
+        canvas.drawCircle(center, center, size / 2f - 8f, ring)
         return out
     }
 

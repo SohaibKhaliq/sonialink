@@ -503,8 +503,28 @@ class MainActivity : AppCompatActivity() {
     private fun loadAgentAvatar() {
         val f = BridgeHttpServer.agentAvatarFile(this)
         val iv = findViewById<ImageView>(R.id.imgAgentAvatar)
-        if (!f.exists()) {
-            if (avatarLoadedFor != 0L) {
+        if (!f.exists() || f.length() == 0L) {
+            val paired = getSharedPreferences("sonialink", MODE_PRIVATE)
+                .getBoolean("paired_once", false)
+            if (paired) {
+                // Paired but the agent has not sent a picture yet: show
+                // the same ring placeholder as the tap cursor instead
+                // of a generic person icon. Sentinel -2 = ring state.
+                if (avatarLoadedFor != -2L) {
+                    avatarLoadedFor = -2
+                    val size = 224
+                    val out = android.graphics.Bitmap.createBitmap(
+                        size, size, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(out)
+                    val ring = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+                    ring.style = android.graphics.Paint.Style.STROKE
+                    ring.strokeWidth = 8f
+                    ring.color = android.graphics.Color.parseColor("#1B7FE0")
+                    canvas.drawCircle(size / 2f, size / 2f, size / 2f - 8f, ring)
+                    iv.setPadding(0, 0, 0, 0)
+                    iv.setImageBitmap(out)
+                }
+            } else if (avatarLoadedFor != 0L) {
                 avatarLoadedFor = 0
                 iv.setPadding(12, 12, 12, 12)
                 iv.setImageResource(R.drawable.ic_person)
