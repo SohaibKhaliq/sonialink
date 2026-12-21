@@ -146,6 +146,10 @@ class RelayClient(
                     )
                     svc.refreshCursorArtwork()
                     svc.notifyAgentConnected(BridgeHttpServer.agentName(svc))
+                    // Refresh the persistent status notification right
+                    // away, so the new pairing shows even when the
+                    // pair arrived without a name/avatar.
+                    svc.updateConnectionNotification()
                 }
                 val out = if (result != null) {
                     result.put("type", "pair-accept")

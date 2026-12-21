@@ -102,6 +102,21 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             java.io.File(ctx.filesDir, "agent_avatar.img")
 
         /**
+         * True when this phone is paired but the connected agent has no
+         * avatar stored (file missing or empty). Reported in /health so
+         * the agent's client can self-heal by re-sending its profile;
+         * until then the app shows a ring placeholder instead of the
+         * agent's picture.
+         */
+        fun profileMissing(ctx: Context): Boolean {
+            val paired = ctx.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
+                .getBoolean("paired_once", false)
+            if (!paired) return false
+            val f = agentAvatarFile(ctx)
+            return !f.exists() || f.length() == 0L
+        }
+
+        /**
          * Disconnect the paired agent completely: E2E keys, bridge token,
          * relay device token and the agent profile are all reset, so the
          * old agent can no longer reach this phone. The phone can then be
@@ -329,6 +344,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             "/health" -> ok(tools.deviceInfo().put("service", "sonialink-v4")
                 .put("relay", if (svc.relayConnected()) "connected" else "off")
                 .put("paused", svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE).getBoolean("paused", false))
+                .put("profileMissing", profileMissing(svc))
                 .put("e2e", "aes-256-gcm")
                 .put("caps", JSONObject()
                     .put("batch", true).put("uiDelta", true).put("gz", true)
@@ -337,6 +353,9 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             "/agent-profile" -> {
                 saveAgentProfile(svc, body.optString("name"), body.optString("avatarB64"))
                 svc.refreshCursorArtwork()
+                // The persistent notification shows the agent name; keep
+                // it current when a (self-healed) profile lands.
+                svc.updateConnectionNotification()
                 ok(JSONObject().put("ok", true).put("profile", "saved"))
             }
             "/location" -> ok(tools.location())
