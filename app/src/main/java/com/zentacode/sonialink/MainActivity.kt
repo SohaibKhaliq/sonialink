@@ -137,6 +137,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         handler.post(ticker)
         // Advise immediately when Accessibility is off: S.O.N.I.A cannot work.
         if (BridgeAccessibilityService.instance == null && !alertShown) {
@@ -155,6 +156,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        activityResumed = false
+        updateCheckQueued = false
         handler.removeCallbacks(ticker)
         // Leaving the foreground ends this session: the next time the
         // app comes back (Home and reopen resumes this same Activity),
@@ -180,6 +183,7 @@ class MainActivity : AppCompatActivity() {
     // All three fields are touched on the main thread only.
     private var updateCheckInFlight = false
     private var updateCheckQueued = false
+    private var activityResumed = false
     private var updateDialogShownFor: String? = null
     private var updateDialog: AlertDialog? = null
 
@@ -228,7 +232,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 val notes = cleanReleaseNotes(json.optString("body"))
                 runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    // Never show the prompt from the background: if the
+                    // session already ended, the next app open checks
+                    // again and shows it then.
+                    if (isFinishing || isDestroyed || !activityResumed) return@runOnUiThread
                     if (updateDialogShownFor == tag) return@runOnUiThread
                     if (updateDialog?.isShowing == true) return@runOnUiThread
                     updateDialogShownFor = tag
@@ -241,7 +248,7 @@ class MainActivity : AppCompatActivity() {
                             append(notes)
                         }
                     }
-                    updateDialog = AlertDialog.Builder(this)
+                    val dialog = AlertDialog.Builder(this)
                         .setTitle("Update available — $label")
                         .setMessage(message)
                         .setPositiveButton("Update") { _, _ ->
@@ -255,8 +262,15 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         .setNegativeButton("Later", null)
-                        .setOnDismissListener { updateDialog = null }
-                        .show()
+                        .create()
+                    // Dismissal callbacks are asynchronous: only clear
+                    // the field if it still points at this dialog, so
+                    // a stale callback cannot orphan a replacement.
+                    dialog.setOnDismissListener {
+                        if (updateDialog === dialog) updateDialog = null
+                    }
+                    updateDialog = dialog
+                    dialog.show()
                 }
             }
             // Any failure (offline, rate limit, bad JSON) is silent.
@@ -267,7 +281,12 @@ class MainActivity : AppCompatActivity() {
                     updateCheckInFlight = false
                     if (updateCheckQueued) {
                         updateCheckQueued = false
-                        if (!isFinishing && !isDestroyed) checkForUpdate()
+                        // Only retry while resumed: if that session
+                        // already ended, the next onResume starts a
+                        // fresh check instead of running in background.
+                        if (activityResumed && !isFinishing && !isDestroyed) {
+                            checkForUpdate()
+                        }
                     }
                 }
             }
