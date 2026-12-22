@@ -156,6 +156,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         handler.removeCallbacks(ticker)
+        // Leaving the foreground ends this session: the next time the
+        // app comes back (Home and reopen resumes this same Activity),
+        // the update check runs again and a dismissed update dialog
+        // is shown again.
+        updateDialogShownFor = null
         super.onPause()
     }
 
@@ -166,13 +171,17 @@ class MainActivity : AppCompatActivity() {
     // again, so users are never stuck on an old version silently.
     // Offline or any error: fail quietly, the app works as normal.
 
-    private var updateCheckStarted = false
+    // Only guards against concurrent checks; reset when a check ends,
+    // so every new foreground session checks again (an offline first
+    // attempt retries, and "Later" reminds on the next app open).
+    private var updateCheckInFlight = false
     private var updateDialogShownFor: String? = null
 
     private fun checkForUpdate() {
-        if (updateCheckStarted) return
-        updateCheckStarted = true
+        if (updateCheckInFlight) return
+        updateCheckInFlight = true
         Thread {
+            try {
             runCatching {
                 val conn = URL(
                     "https://api.github.com/repos/SohaibKhaliq/sonialink/releases/latest"
@@ -237,6 +246,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             // Any failure (offline, rate limit, bad JSON) is silent.
+            } finally {
+                updateCheckInFlight = false
+            }
         }.start()
     }
 
