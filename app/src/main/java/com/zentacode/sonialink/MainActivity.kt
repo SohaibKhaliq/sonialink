@@ -159,7 +159,10 @@ class MainActivity : AppCompatActivity() {
         // Leaving the foreground ends this session: the next time the
         // app comes back (Home and reopen resumes this same Activity),
         // the update check runs again and a dismissed update dialog
-        // is shown again.
+        // is shown again. Dismiss any open update dialog first, so
+        // reopening never stacks a second prompt over the old one.
+        updateDialog?.dismiss()
+        updateDialog = null
         updateDialogShownFor = null
         super.onPause()
     }
@@ -174,11 +177,20 @@ class MainActivity : AppCompatActivity() {
     // Only guards against concurrent checks; reset when a check ends,
     // so every new foreground session checks again (an offline first
     // attempt retries, and "Later" reminds on the next app open).
+    // All three fields are touched on the main thread only.
     private var updateCheckInFlight = false
+    private var updateCheckQueued = false
     private var updateDialogShownFor: String? = null
+    private var updateDialog: AlertDialog? = null
 
     private fun checkForUpdate() {
-        if (updateCheckInFlight) return
+        if (updateCheckInFlight) {
+            // A resume during an in-flight check still needs its own
+            // check: queue one for when the current request ends, so
+            // a failed old request never leaves this session unchecked.
+            updateCheckQueued = true
+            return
+        }
         updateCheckInFlight = true
         Thread {
             try {
@@ -218,6 +230,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     if (updateDialogShownFor == tag) return@runOnUiThread
+                    if (updateDialog?.isShowing == true) return@runOnUiThread
                     updateDialogShownFor = tag
                     val label = if (tag.startsWith("v", ignoreCase = true)) tag else "v$tag"
                     val message = buildString {
@@ -228,7 +241,7 @@ class MainActivity : AppCompatActivity() {
                             append(notes)
                         }
                     }
-                    AlertDialog.Builder(this)
+                    updateDialog = AlertDialog.Builder(this)
                         .setTitle("Update available — $label")
                         .setMessage(message)
                         .setPositiveButton("Update") { _, _ ->
@@ -242,12 +255,21 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         .setNegativeButton("Later", null)
+                        .setOnDismissListener { updateDialog = null }
                         .show()
                 }
             }
             // Any failure (offline, rate limit, bad JSON) is silent.
             } finally {
-                updateCheckInFlight = false
+                // Reset the guard on the main thread, where it is read
+                // and set, so onResume always observes the fresh value.
+                runOnUiThread {
+                    updateCheckInFlight = false
+                    if (updateCheckQueued) {
+                        updateCheckQueued = false
+                        if (!isFinishing && !isDestroyed) checkForUpdate()
+                    }
+                }
             }
         }.start()
     }
