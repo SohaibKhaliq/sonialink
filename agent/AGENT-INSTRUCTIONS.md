@@ -148,6 +148,16 @@ The phone pairs with **one agent at a time**. To switch:
 - Confirm with the user before sending messages, paying, or deleting anything.
 - Never print the bridge token or private key in chat.
 
+## In-app instructions and updates
+
+The app's Home screen shows the pairing steps and a **Copy instructions**
+button, so a new user can send you the setup text straight from the app —
+no README needed. The app also checks GitHub for a newer release every
+time it opens and shows the release notes with an Update button. If the
+user mentions an update prompt, tell them to tap **Update**: installing
+the new APK over the old one keeps the pairing and settings, so you stay
+connected.
+
 ## Run your own relay
 
 `relay/` contains the relay server (Node.js, Dockerfile included). Deploy it

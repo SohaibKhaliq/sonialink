@@ -24,8 +24,11 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
+import org.json.JSONObject
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.URL
 
 /**
  * SoniaLink dashboard: bridge status, connection info, pairing code,
@@ -94,6 +97,14 @@ class MainActivity : AppCompatActivity() {
         selectNav(0)
 
         findViewById<View>(R.id.btnPair).setOnClickListener { startPairing() }
+        findViewById<View>(R.id.btnCopyInstructions).setOnClickListener {
+            val text = findViewById<TextView>(R.id.tvPairInstructions).text
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                "SoniaLink pairing instructions", text))
+            Toast.makeText(this, "Instructions copied — paste them to your Muse agent",
+                Toast.LENGTH_SHORT).show()
+        }
         findViewById<View>(R.id.btnDisconnect).setOnClickListener { confirmDisconnect() }
         setupAgentControls()
         findViewById<View>(R.id.rowAccessibility).setOnClickListener {
@@ -140,11 +151,127 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
         if (BridgeAccessibilityService.instance != null) alertShown = false
+        checkForUpdate()
     }
 
     override fun onPause() {
         handler.removeCallbacks(ticker)
         super.onPause()
+    }
+
+    // ---- Update check ---------------------------------------------------
+    // On every app open, ask GitHub for the latest release. If it is newer
+    // than this build, show the release notes with an Update button.
+    // "Later" only dismisses for this session: the next app open asks
+    // again, so users are never stuck on an old version silently.
+    // Offline or any error: fail quietly, the app works as normal.
+
+    private var updateCheckStarted = false
+    private var updateDialogShownFor: String? = null
+
+    private fun checkForUpdate() {
+        if (updateCheckStarted) return
+        updateCheckStarted = true
+        Thread {
+            runCatching {
+                val conn = URL(
+                    "https://api.github.com/repos/SohaibKhaliq/sonialink/releases/latest"
+                ).openConnection() as HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                // GitHub API rejects requests without a User-Agent.
+                conn.setRequestProperty("User-Agent", "SoniaLink-Android")
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                if (conn.responseCode != 200) return@runCatching
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val json = JSONObject(text)
+                val tag = json.optString("tag_name")
+                if (tag.isBlank()) return@runCatching
+                val current = runCatching {
+                    packageManager.getPackageInfo(packageName, 0).versionName
+                }.getOrNull() ?: "0"
+                if (!isNewerVersion(tag, current)) return@runCatching
+                // Prefer the APK asset link; fall back to the release page.
+                var downloadUrl = json.optString("html_url")
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
+                            val url = asset.optString("browser_download_url")
+                            if (url.isNotBlank()) downloadUrl = url
+                            break
+                        }
+                    }
+                }
+                val notes = cleanReleaseNotes(json.optString("body"))
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (updateDialogShownFor == tag) return@runOnUiThread
+                    updateDialogShownFor = tag
+                    val label = if (tag.startsWith("v", ignoreCase = true)) tag else "v$tag"
+                    val message = buildString {
+                        append("A new version of SoniaLink is available. ")
+                        append("Updating keeps your pairing and settings.")
+                        if (notes.isNotBlank()) {
+                            append("\n\n")
+                            append(notes)
+                        }
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Update available — $label")
+                        .setMessage(message)
+                        .setPositiveButton("Update") { _, _ ->
+                            val opened = runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                            }.isSuccess
+                            if (!opened) {
+                                Toast.makeText(this,
+                                    "Could not open the download page",
+                                    Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNegativeButton("Later", null)
+                        .show()
+                }
+            }
+            // Any failure (offline, rate limit, bad JSON) is silent.
+        }.start()
+    }
+
+    /** Numeric dotted-version compare; "v" prefix and junk are ignored. */
+    private fun versionParts(version: String): List<Int> =
+        version.trim().removePrefix("v").removePrefix("V")
+            .split(".")
+            .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+
+    private fun isNewerVersion(latest: String, current: String): Boolean {
+        val a = versionParts(latest)
+        val b = versionParts(current)
+        // A tag with no digits at all is malformed: never prompt for it.
+        if (a.all { it == 0 }) return false
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }
+            val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+
+    /** Release notes are Markdown; strip the markers for the dialog. */
+    private fun cleanReleaseNotes(body: String): String {
+        val cleaned = body.lines()
+            .map { line ->
+                line.trim()
+                    .removePrefix("## ").removePrefix("# ")
+                    .replace("**", "")
+                    .replace("`", "")
+            }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+        return if (cleaned.length > 1500) cleaned.take(1500).trimEnd() + "…" else cleaned
     }
 
     private fun startPairing() {
