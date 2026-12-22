@@ -43,7 +43,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleRelease --stacktrace
+        run: gradle assembleRelease --stacktrace -PversionName=1.0.${{ github.run_number }} -PversionCode=${{ github.run_number }}
 
       - name: Prepare release notes
         id: notes
@@ -58,7 +58,9 @@ jobs:
             echo ""
             echo "## Install"
             echo ""
-            echo "Download **SoniaLink.apk** below and install it on your Android 11+ phone. Then open SoniaLink, turn everything ON in **Setup**, and connect your Muse agent using the instructions in the README."
+            echo "Download **SoniaLink.apk** below and install it on your Android 11+ phone. Then open SoniaLink: the Home screen shows the pairing instructions, with a **Copy instructions** button to send them to your Muse agent. Turn everything ON in **Setup**, tap **Start pairing**, and give your agent the 6-digit code when it asks."
+            echo ""
+            echo "Already using SoniaLink? Install this APK over the old one — your pairing and settings stay. From this version on, the app itself checks for updates when you open it and shows the release notes, so you will not miss the next one."
             echo ""
             echo "Built automatically by GitHub Actions from commit ${GITHUB_SHA::7}."
           } > release-notes.md

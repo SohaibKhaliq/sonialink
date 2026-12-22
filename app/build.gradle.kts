@@ -2,6 +2,13 @@ plugins {
     id("com.android.application")
 }
 
+// Release builds pass the real version from CI, e.g.
+//   gradle assembleRelease -PversionName=1.0.15 -PversionCode=15
+// so the in-app update check compares against the true installed
+// version. Local builds keep the defaults below.
+val appVersionName = providers.gradleProperty("versionName").orNull ?: "1.0"
+val appVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 1
+
 android {
     namespace = "com.zentacode.sonialink"
     compileSdk = 35
@@ -10,8 +17,8 @@ android {
         applicationId = "com.zentacode.sonialink"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
     }
 
     signingConfigs {
