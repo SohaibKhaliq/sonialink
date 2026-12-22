@@ -52,10 +52,13 @@ phone permissions.
 
 ### 2. Connect your Muse agent
 
-Send your Muse agent this link and say:
-**"Follow these instructions. When you are ready, ask me for the 6-digit code."**
+The instructions are inside the app: on the **Home** screen, under
+**Pair your Muse agent**, tap **Copy instructions** and paste the text
+to your Muse agent. It reads like this:
 
-**https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f**
+**"Follow these instructions to connect to my phone with SoniaLink:
+https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f
+— When you are ready, ask me for the 6-digit code."**
 
 Your agent scans the client code first, prepares itself, then asks for
 the code. In the app: **Pairing → Start pairing**. Send the 6-digit code
@@ -69,6 +72,11 @@ Ask your agent to do things on your phone — "open WhatsApp and read my
 last message", "find that PDF in Downloads", "set an alarm for 7 AM".
 Commands travel E2E-encrypted through the relay from any network; your
 phone, your agent and your laptop never need to share a network.
+
+The app checks for a newer release every time you open it and shows the
+release notes with an **Update** button, so you always know when a new
+version is out. Installing a new APK over the old one keeps your pairing
+and settings.
 
 ## How it works
 
