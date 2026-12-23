@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -75,8 +76,8 @@ class MainActivity : AppCompatActivity() {
                 pill.setBackgroundResource(if (selected) R.drawable.bg_nav_pill else 0)
                 findViewById<ImageView>(item.icon).setColorFilter(if (selected) accent else muted)
                 val label = findViewById<TextView>(item.label)
-                label.visibility = if (selected) View.VISIBLE else View.GONE
-                label.setTextColor(accent)
+                label.setTextColor(if (selected) accent else muted)
+                label.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
                 val sec = findViewById<View>(item.section)
                 if (selected) {
                     sec.visibility = View.VISIBLE
