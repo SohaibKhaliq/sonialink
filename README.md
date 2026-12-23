@@ -154,6 +154,16 @@ SoniaLink is free to use. If it helps you, you can support its development on Pa
 ideas, or send a pull request — merged changes land on `main` and ship
 automatically in the next release.
 
+New here? Start with a
+[good first issue](https://github.com/SohaibKhaliq/sonialink/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) —
+adding your country's banking apps to the always-blocked list, translating
+this README, or refreshing the screenshots are all small, self-contained
+ways in. Even a comment reporting which phone you paired successfully
+helps the next person.
+
+And if SoniaLink is useful to you, **star the repository** — it is the
+simplest way to help other Muse users find it.
+
 ## License
 
 SoniaLink is the property of **Sohaib Khaliq** (ZentaCode), all rights
