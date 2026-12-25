@@ -12,6 +12,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import java.util.concurrent.Semaphore
+import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.GZIPOutputStream
 
 /**
@@ -34,6 +36,21 @@ import java.util.zip.GZIPOutputStream
 class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(8765) {
 
     private val tools = PhoneTools(svc)
+
+    // Parallel-lane safety: commands now run on several threads.
+    // UI mutations share one surface, so they serialize on uiLock
+    // (reentrant: /batch actions re-enter dispatch). Heavy work
+    // (install/files/media) is capped at 2 at a time. Read-only
+    // instant commands (health/ui/screenshot) take no lock, so a
+    // stuck download can never block them.
+    private val uiLock = ReentrantLock()
+    private val statsLock = Any()
+    private val heavyGate = Semaphore(2)
+    private val uiPaths = setOf("/tap", "/longpress", "/swipe", "/drag",
+        "/pinch", "/scroll", "/nodeaction", "/type", "/key", "/launch",
+        "/openurl", "/share", "/settings", "/batch", "/camera", "/record")
+    private val heavyPaths = setOf("/install", "/files/read",
+        "/files/write", "/files/delete", "/media/recent")
 
     class Resp(val status: Int, val mime: String, val bytes: ByteArray)
 
@@ -300,13 +317,18 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         }
         val started = System.currentTimeMillis()
         val resp = try {
-            route(method, uri, params, body)
+            when {
+                uri in uiPaths -> { uiLock.lock(); try { route(method, uri, params, body) } finally { uiLock.unlock() } }
+                uri in heavyPaths -> { heavyGate.acquire(); try { route(method, uri, params, body) } finally { heavyGate.release() } }
+                else -> route(method, uri, params, body)
+            }
         } catch (e: Exception) {
             Log.w(BridgeAccessibilityService.TAG, "dispatch $uri failed", e)
             jsonResp(500, svc.err("failed: ${e.message}"))
         }
         // Stats: commands today, approximate bytes, last processing time.
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        synchronized(statsLock) {
         val ed = prefs.edit()
         if (prefs.getString("stats_day", "") != today) {
             ed.putString("stats_day", today).putInt("stats_cmds", 0).putLong("stats_bytes", 0)
@@ -315,6 +337,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             .putLong("stats_bytes", prefs.getLong("stats_bytes", 0) + resp.bytes.size + body.toString().length)
             .putLong("stats_last_ms", System.currentTimeMillis() - started)
             .apply()
+        }
         logActivity(method, uri, resp.status)
         return resp
     }
@@ -348,7 +371,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 .put("e2e", "aes-256-gcm")
                 .put("caps", JSONObject()
                     .put("batch", true).put("uiDelta", true).put("gz", true)
-                    .put("webp", true).put("uiWait", true)))
+                    .put("webp", true).put("uiWait", true).put("lanes", true)))
             "/device" -> ok(tools.deviceInfo())
             "/agent-profile" -> {
                 saveAgentProfile(svc, body.optString("name"), body.optString("avatarB64"))
