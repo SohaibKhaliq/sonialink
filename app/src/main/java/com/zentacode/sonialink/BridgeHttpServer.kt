@@ -46,9 +46,19 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
     private val uiLock = ReentrantLock()
     private val statsLock = Any()
     private val heavyGate = Semaphore(2)
+    // /batch is deliberately absent: each child dispatch serializes its
+    // own UI mutation, so batch waits/long-polls never block taps.
     private val uiPaths = setOf("/tap", "/longpress", "/swipe", "/drag",
         "/pinch", "/scroll", "/nodeaction", "/type", "/key", "/launch",
-        "/openurl", "/share", "/settings", "/batch", "/camera", "/record")
+        "/openurl", "/share", "/settings", "/camera", "/record",
+        "/screen", "/call", "/alarm", "/sms", "/install")
+    // Conflicting file operations serialize per canonical path;
+    // unrelated files stay parallel.
+    private val fileLocks = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
+    private fun fileLock(path: String): ReentrantLock =
+        fileLocks.computeIfAbsent(
+            runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
+        ) { ReentrantLock() }
     private val heavyPaths = setOf("/install", "/files/read",
         "/files/write", "/files/delete", "/media/recent")
 
@@ -295,32 +305,41 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         method: String, uri: String, params: Map<String, String>, body: JSONObject
     ): Resp {
         val prefs = svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
-        // Pause: the user can suspend the agent without unpairing.
-        if (prefs.getBoolean("paused", false) && uri != "/health") {
-            val r = jsonResp(423, svc.err("paused by user"))
-            logActivity(method, uri, r.status)
-            return r
+        // Pause + per-agent permission gates. Checked before queueing
+        // AND again after any lock/permit wait, immediately before
+        // routing, so a command that waited still respects revocation.
+        fun blocked(): Resp? {
+            if (prefs.getBoolean("paused", false) && uri != "/health")
+                return jsonResp(423, svc.err("paused by user"))
+            val gate = when {
+                uri.startsWith("/sms") -> "perm_sms" to "SMS"
+                uri.startsWith("/call") -> "perm_calls" to "Calls"
+                uri.startsWith("/files") -> "perm_files" to "Files"
+                uri == "/camera" || uri == "/record" -> "perm_media" to "Camera & mic"
+                uri.startsWith("/notifications") -> "perm_notifications" to "Notifications"
+                else -> null
+            }
+            if (gate != null && !prefs.getBoolean(gate.first, true))
+                return jsonResp(403, svc.err("${gate.second} is turned off for the agent in SoniaLink Setup"))
+            return null
         }
-        // Per-agent permission gates set by the user in Setup.
-        val gate = when {
-            uri.startsWith("/sms") -> "perm_sms" to "SMS"
-            uri.startsWith("/call") -> "perm_calls" to "Calls"
-            uri.startsWith("/files") -> "perm_files" to "Files"
-            uri == "/camera" || uri == "/record" -> "perm_media" to "Camera & mic"
-            uri.startsWith("/notifications") -> "perm_notifications" to "Notifications"
-            else -> null
-        }
-        if (gate != null && !prefs.getBoolean(gate.first, true)) {
-            val r = jsonResp(403, svc.err("${gate.second} is turned off for the agent in SoniaLink Setup"))
-            logActivity(method, uri, r.status)
-            return r
-        }
+        blocked()?.let { logActivity(method, uri, it.status); return it }
         val started = System.currentTimeMillis()
         val resp = try {
+            fun guarded(): Resp = blocked() ?: route(method, uri, params, body)
+            val filePath = if (uri.startsWith("/files/"))
+                body.optString("path").ifEmpty { params["path"] ?: "" } else null
             when {
-                uri in uiPaths -> { uiLock.lock(); try { route(method, uri, params, body) } finally { uiLock.unlock() } }
-                uri in heavyPaths -> { heavyGate.acquire(); try { route(method, uri, params, body) } finally { heavyGate.release() } }
-                else -> route(method, uri, params, body)
+                // Install opens the installer UI and is heavy: take both.
+                uri == "/install" -> { uiLock.lock(); try {
+                    heavyGate.acquire(); try { guarded() } finally { heavyGate.release() }
+                } finally { uiLock.unlock() } }
+                uri in uiPaths -> { uiLock.lock(); try { guarded() } finally { uiLock.unlock() } }
+                filePath != null -> { val fl = fileLock(filePath); fl.lock(); try {
+                    heavyGate.acquire(); try { guarded() } finally { heavyGate.release() }
+                } finally { fl.unlock() } }
+                uri in heavyPaths -> { heavyGate.acquire(); try { guarded() } finally { heavyGate.release() } }
+                else -> guarded()
             }
         } catch (e: Exception) {
             Log.w(BridgeAccessibilityService.TAG, "dispatch $uri failed", e)
