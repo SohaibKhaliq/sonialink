@@ -84,7 +84,7 @@ DND, vibrate, screen wake/lock. Banking and payment apps are blocked in code.
 ## Speed features (caps)
 
 Newer app versions include a `caps` object in the `/health` response:
-`{"batch":true,"uiDelta":true,"gz":true,"webp":true,"uiWait":true}`.
+`{"batch":true,"uiDelta":true,"gz":true,"webp":true,"uiWait":true,"lanes":true}`.
 Check for it once after pairing; older versions simply omit it and
 everything below falls back to the classic behaviour. All of this
 lives inside the E2E plaintext — the relay still sees only ciphertext.
@@ -130,6 +130,17 @@ can do the same with `POST /agent-profile` `{"name","avatarB64"}`.
   commands as `{"gz":true,"data":"<base64 gzip of the command JSON>"}`
   (the phone always accepts this form). Never gzip unless `caps.gz`
   is present.
+
+- **Parallel lanes** (`caps.lanes`): commands run in parallel lanes on
+  the phone — instant (health/ui/screenshot), normal, heavy
+  (install/files) — so a slow download or install never blocks a tap
+  or a health check. Tag each relay `/cmd` with `"lane"` and a
+  `"taskId"` **outside** the encrypted envelope (the relay sees only
+  the lane word, never the command); the reference client does this
+  automatically. UI mutations still serialize on the phone so taps
+  cannot collide. You may send several commands at once; each reply
+  carries its `taskId`, `lane` and `ms`. Old clients that send no
+  lane keep working unchanged.
 
 ## Switching agents / disconnecting
 
