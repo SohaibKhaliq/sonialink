@@ -9,7 +9,10 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -34,7 +37,19 @@ class RelayClient(
 
     private val prefs = svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
     private val executor = Executors.newSingleThreadScheduledExecutor()
-    private val cmdExecutor = Executors.newSingleThreadExecutor()
+    // Parallel lanes: one slow command must never block the rest.
+    // Instant (health/screenshot/tap hints) always has its own threads,
+    // heavy (install/files) runs in the background, normal is the rest.
+    // Lane is a plaintext hint from newer clients; old clients send none
+    // and land in normal, which is still parallel. Same-surface safety
+    // (UI mutations) is enforced inside BridgeHttpServer.dispatch.
+    private fun lane(threads: Int, queue: Int) = ThreadPoolExecutor(
+        threads, threads, 30, TimeUnit.SECONDS,
+        ArrayBlockingQueue(queue)
+    ) { r -> Thread(r, "sonialink-lane").apply { isDaemon = true } }
+    private val instantLane = lane(2, 32)
+    private val normalLane = lane(4, 64)
+    private val heavyLane = lane(2, 16)
     private val http = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
         .build()
@@ -73,7 +88,7 @@ class RelayClient(
         ws = null
         connected = false
         executor.shutdownNow()
-        cmdExecutor.shutdownNow()
+        instantLane.shutdownNow(); normalLane.shutdownNow(); heavyLane.shutdownNow()
     }
 
     fun announce(code: String) {
@@ -163,7 +178,12 @@ class RelayClient(
                 val envelope = JSONObject()
                     .put("iv", msg.optString("iv"))
                     .put("ct", msg.optString("ct"))
-                cmdExecutor.execute {
+                val pool = when (msg.optString("lane")) {
+                    "instant" -> instantLane
+                    "heavy" -> heavyLane
+                    else -> normalLane
+                }
+                val task = Runnable {
                     runCatching {
                         val resp = server.handleE2e(envelope)
                         val out = JSONObject().put("type", "result").put("id", id)
@@ -175,6 +195,13 @@ class RelayClient(
                         }
                         webSocket.send(out.toString())
                     }.onFailure { Log.w(BridgeAccessibilityService.TAG, "cmd failed", it) }
+                }
+                try {
+                    pool.execute(task)
+                } catch (e: RejectedExecutionException) {
+                    // Lane full: answer honestly instead of queueing forever.
+                    webSocket.send(JSONObject().put("type", "result").put("id", id)
+                        .put("error", "phone busy: lane full, retry").toString())
                 }
             }
         }

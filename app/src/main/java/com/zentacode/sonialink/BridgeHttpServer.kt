@@ -12,6 +12,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import java.util.concurrent.Semaphore
+import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.GZIPOutputStream
 
 /**
@@ -34,6 +36,31 @@ import java.util.zip.GZIPOutputStream
 class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(8765) {
 
     private val tools = PhoneTools(svc)
+
+    // Parallel-lane safety: commands now run on several threads.
+    // UI mutations share one surface, so they serialize on uiLock
+    // (reentrant: /batch actions re-enter dispatch). Heavy work
+    // (install/files/media) is capped at 2 at a time. Read-only
+    // instant commands (health/ui/screenshot) take no lock, so a
+    // stuck download can never block them.
+    private val uiLock = ReentrantLock()
+    private val statsLock = Any()
+    private val heavyGate = Semaphore(2)
+    // /batch is deliberately absent: each child dispatch serializes its
+    // own UI mutation, so batch waits/long-polls never block taps.
+    private val uiPaths = setOf("/tap", "/longpress", "/swipe", "/drag",
+        "/pinch", "/scroll", "/nodeaction", "/type", "/key", "/launch",
+        "/openurl", "/share", "/settings", "/camera", "/record",
+        "/screen", "/call", "/alarm", "/sms", "/install")
+    // Conflicting file operations serialize per canonical path;
+    // unrelated files stay parallel.
+    private val fileLocks = java.util.concurrent.ConcurrentHashMap<String, ReentrantLock>()
+    private fun fileLock(path: String): ReentrantLock =
+        fileLocks.computeIfAbsent(
+            runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
+        ) { ReentrantLock() }
+    private val heavyPaths = setOf("/install", "/files/read",
+        "/files/write", "/files/delete", "/media/recent")
 
     class Resp(val status: Int, val mime: String, val bytes: ByteArray)
 
@@ -278,35 +305,49 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         method: String, uri: String, params: Map<String, String>, body: JSONObject
     ): Resp {
         val prefs = svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
-        // Pause: the user can suspend the agent without unpairing.
-        if (prefs.getBoolean("paused", false) && uri != "/health") {
-            val r = jsonResp(423, svc.err("paused by user"))
-            logActivity(method, uri, r.status)
-            return r
+        // Pause + per-agent permission gates. Checked before queueing
+        // AND again after any lock/permit wait, immediately before
+        // routing, so a command that waited still respects revocation.
+        fun blocked(): Resp? {
+            if (prefs.getBoolean("paused", false) && uri != "/health")
+                return jsonResp(423, svc.err("paused by user"))
+            val gate = when {
+                uri.startsWith("/sms") -> "perm_sms" to "SMS"
+                uri.startsWith("/call") -> "perm_calls" to "Calls"
+                uri.startsWith("/files") -> "perm_files" to "Files"
+                uri == "/camera" || uri == "/record" -> "perm_media" to "Camera & mic"
+                uri.startsWith("/notifications") -> "perm_notifications" to "Notifications"
+                else -> null
+            }
+            if (gate != null && !prefs.getBoolean(gate.first, true))
+                return jsonResp(403, svc.err("${gate.second} is turned off for the agent in SoniaLink Setup"))
+            return null
         }
-        // Per-agent permission gates set by the user in Setup.
-        val gate = when {
-            uri.startsWith("/sms") -> "perm_sms" to "SMS"
-            uri.startsWith("/call") -> "perm_calls" to "Calls"
-            uri.startsWith("/files") -> "perm_files" to "Files"
-            uri == "/camera" || uri == "/record" -> "perm_media" to "Camera & mic"
-            uri.startsWith("/notifications") -> "perm_notifications" to "Notifications"
-            else -> null
-        }
-        if (gate != null && !prefs.getBoolean(gate.first, true)) {
-            val r = jsonResp(403, svc.err("${gate.second} is turned off for the agent in SoniaLink Setup"))
-            logActivity(method, uri, r.status)
-            return r
-        }
+        blocked()?.let { logActivity(method, uri, it.status); return it }
         val started = System.currentTimeMillis()
         val resp = try {
-            route(method, uri, params, body)
+            fun guarded(): Resp = blocked() ?: route(method, uri, params, body)
+            val filePath = if (uri.startsWith("/files/"))
+                body.optString("path").ifEmpty { params["path"] ?: "" } else null
+            when {
+                // Install opens the installer UI and is heavy: take both.
+                uri == "/install" -> { uiLock.lock(); try {
+                    heavyGate.acquire(); try { guarded() } finally { heavyGate.release() }
+                } finally { uiLock.unlock() } }
+                uri in uiPaths -> { uiLock.lock(); try { guarded() } finally { uiLock.unlock() } }
+                filePath != null -> { val fl = fileLock(filePath); fl.lock(); try {
+                    heavyGate.acquire(); try { guarded() } finally { heavyGate.release() }
+                } finally { fl.unlock() } }
+                uri in heavyPaths -> { heavyGate.acquire(); try { guarded() } finally { heavyGate.release() } }
+                else -> guarded()
+            }
         } catch (e: Exception) {
             Log.w(BridgeAccessibilityService.TAG, "dispatch $uri failed", e)
             jsonResp(500, svc.err("failed: ${e.message}"))
         }
         // Stats: commands today, approximate bytes, last processing time.
         val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        synchronized(statsLock) {
         val ed = prefs.edit()
         if (prefs.getString("stats_day", "") != today) {
             ed.putString("stats_day", today).putInt("stats_cmds", 0).putLong("stats_bytes", 0)
@@ -315,6 +356,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             .putLong("stats_bytes", prefs.getLong("stats_bytes", 0) + resp.bytes.size + body.toString().length)
             .putLong("stats_last_ms", System.currentTimeMillis() - started)
             .apply()
+        }
         logActivity(method, uri, resp.status)
         return resp
     }
@@ -348,7 +390,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 .put("e2e", "aes-256-gcm")
                 .put("caps", JSONObject()
                     .put("batch", true).put("uiDelta", true).put("gz", true)
-                    .put("webp", true).put("uiWait", true)))
+                    .put("webp", true).put("uiWait", true).put("lanes", true)))
             "/device" -> ok(tools.deviceInfo())
             "/agent-profile" -> {
                 saveAgentProfile(svc, body.optString("name"), body.optString("avatarB64"))

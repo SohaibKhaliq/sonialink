@@ -70,11 +70,24 @@ async function pair(code, agentName, avatarPath) {
   console.log("paired with device", k.deviceId);
 }
 
+// Parallel lanes: the lane hint rides OUTSIDE the encrypted envelope
+// (relay sees only the lane word, never the command), so the phone can
+// run instant work immediately while heavy work runs in the background.
+// Old relays/phones ignore the extra fields and keep working.
+function laneFor(path) {
+  if (["/health", "/device", "/ui", "/screenshot", "/find", "/windows",
+       "/apps", "/location", "/log"].includes(path)) return "instant";
+  if (["/install", "/files/read", "/files/write", "/files/delete",
+       "/media/recent"].includes(path)) return "heavy";
+  return "normal";
+}
 async function cmd(method, path, body = {}) {
   const k = loadKey();
   const key = sessionKey(k);
   const env = enc(key, k.deviceId, { token: k.token, method, path, query: {}, body });
-  const r = await post("/cmd", env, { "x-relay-token": k.relayToken });
+  const r = await post("/cmd",
+    { ...env, lane: laneFor(path), taskId: crypto.randomUUID() },
+    { "x-relay-token": k.relayToken });
   if (!r.ok || !r.ct) throw new Error("relay error: " + JSON.stringify(r));
   const inner = dec(key, k.deviceId, r);
   return Buffer.from(inner.bodyB64, "base64");
