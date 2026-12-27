@@ -371,10 +371,13 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         // than fail the whole reply: ui first, then the shot (the JSON
         // answer itself then travels as the raw body again).
         if (outMeta.toString().length > 60_000 && outMeta.has("ui")) {
-            outMeta.remove("ui").put("uiOmitted", true)
+            outMeta.remove("ui")
+            outMeta.put("uiOmitted", true)
         }
         if (outMeta.toString().length > 60_000 && outMeta.has("json")) {
-            outMeta.remove("json").remove("shotMime").put("shotOmitted", true)
+            outMeta.remove("json")
+            outMeta.remove("shotMime")
+            outMeta.put("shotOmitted", true)
             rawOut = resp.bytes
         }
         val (iv, ct) = E2eCrypto.encryptBinary(svc, key, outMeta, rawOut)
