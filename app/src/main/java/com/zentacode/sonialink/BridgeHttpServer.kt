@@ -62,7 +62,11 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
     private val heavyPaths = setOf("/install", "/files/read",
         "/files/write", "/files/delete", "/media/recent")
 
-    class Resp(val status: Int, val mime: String, val bytes: ByteArray)
+    class Resp(val status: Int, val mime: String, val bytes: ByteArray) {
+        // Opt-in extras (returnUi / returnShot), attached by dispatch.
+        var ui: JSONObject? = null
+        var shot: ByteArray? = null
+    }
 
     private val activity = ArrayDeque<String>()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -164,6 +168,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 .putString("token", hex(24))
                 .putString("device_token", hex(32))
                 .apply()
+            E2eCrypto.invalidateSessionKey()
             runCatching { agentAvatarFile(ctx).delete() }
         }
 
@@ -275,10 +280,31 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         query.keys().forEach { k -> params[k] = query.optString(k) }
         val body = cmd.optJSONObject("body") ?: JSONObject()
         val resp = dispatch(method, path, params, body)
+        // returnUi / returnShot on the classic path ride inside the
+        // JSON reply object (or beside bodyB64 for binary replies).
+        var respBytes = resp.bytes
+        if ((resp.ui != null || resp.shot != null) && resp.mime == "application/json") {
+            runCatching {
+                val obj = JSONObject(String(resp.bytes, Charsets.UTF_8))
+                resp.ui?.let { obj.put("ui", it) }
+                resp.shot?.let {
+                    obj.put("shotB64", Base64.encodeToString(it, Base64.NO_WRAP))
+                    obj.put("shotMime", "image/webp")
+                }
+                respBytes = obj.toString().toByteArray(Charsets.UTF_8)
+            }
+        }
         val outPlain = JSONObject()
             .put("status", resp.status)
             .put("mime", resp.mime)
-            .put("bodyB64", Base64.encodeToString(resp.bytes, Base64.NO_WRAP))
+            .put("bodyB64", Base64.encodeToString(respBytes, Base64.NO_WRAP))
+        if (resp.mime != "application/json") {
+            resp.ui?.let { outPlain.put("ui", it) }
+            resp.shot?.let {
+                outPlain.put("shotB64", Base64.encodeToString(it, Base64.NO_WRAP))
+                outPlain.put("shotMime", "image/webp")
+            }
+        }
         val outJson = outPlain.toString()
         val outBytes = outJson.toByteArray(Charsets.UTF_8)
         // Speed: gzip large responses, but only when the client asked
@@ -289,6 +315,79 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         } else outJson
         val env = E2eCrypto.encrypt(svc, key, plainOut)
         return jsonResp(200, env)
+    }
+
+    /**
+     * Binary transport: one SLB1 cmd frame in, one SLB1 result frame
+     * out (null = drop with log). Same token check, pause/permission
+     * gates and dispatch as the JSON envelope; the reply body travels
+     * as raw bytes inside the v2 plaintext instead of base64.
+     */
+    fun handleE2eBinary(frameBytes: ByteArray): ByteArray? {
+        val frame = SlbFrame.parse(frameBytes) ?: run {
+            Log.w(BridgeAccessibilityService.TAG, "binary frame malformed, dropped")
+            return null
+        }
+        if (frame.type != SlbFrame.TYPE_CMD) {
+            Log.w(BridgeAccessibilityService.TAG, "binary frame type ${frame.type}, dropped")
+            return null
+        }
+        val key = E2eCrypto.sessionKey(svc) ?: run {
+            Log.w(BridgeAccessibilityService.TAG, "binary cmd while unpaired, dropped")
+            return null
+        }
+        fun errorFrame(status: Int, msg: String): ByteArray {
+            val meta = JSONObject().put("status", status).put("mime", "application/json")
+            val (iv, ct) = E2eCrypto.encryptBinary(
+                svc, key, meta, svc.err(msg).toString().toByteArray(Charsets.UTF_8))
+            return SlbFrame.encode(SlbFrame.TYPE_RESULT, frame.id, frame.lane, iv, ct)
+        }
+        val plain = E2eCrypto.decryptBinary(svc, key, frame.iv, frame.ct)
+            ?: return errorFrame(401, "decrypt failed")
+        val meta = plain.meta
+        if (meta.optString("token") != token(svc)) return errorFrame(401, "bad token")
+        val method = meta.optString("method", "GET")
+        val path = meta.optString("path", "/health")
+        val query = meta.optJSONObject("query") ?: JSONObject()
+        val params = mutableMapOf<String, String>()
+        query.keys().forEach { k -> params[k] = query.optString(k) }
+        val body = meta.optJSONObject("body") ?: JSONObject()
+        val rawBody = if (body.optBoolean("rawBody", false)) plain.body else null
+        val resp = dispatch(method, path, params, body, rawBody)
+        val outMeta = JSONObject().put("status", resp.status).put("mime", resp.mime)
+        resp.ui?.let { outMeta.put("ui", it) }
+        // returnShot with a JSON answer: raw body is the small picture,
+        // the JSON answer moves into meta.json.
+        val shot = resp.shot
+        var rawOut: ByteArray = resp.bytes
+        if (shot != null && resp.mime == "application/json") {
+            outMeta.put("shotMime", "image/webp")
+            outMeta.put("json", runCatching {
+                JSONObject(String(resp.bytes, Charsets.UTF_8))
+            }.getOrDefault(JSONObject()))
+            rawOut = shot
+        }
+        // Meta is capped at 64 KB by the v2 header. Shed extras rather
+        // than fail the whole reply: ui first, then the shot (the JSON
+        // answer itself then travels as the raw body again).
+        if (outMeta.toString().length > 60_000 && outMeta.has("ui")) {
+            outMeta.remove("ui").put("uiOmitted", true)
+        }
+        if (outMeta.toString().length > 60_000 && outMeta.has("json")) {
+            outMeta.remove("json").remove("shotMime").put("shotOmitted", true)
+            rawOut = resp.bytes
+        }
+        val (iv, ct) = E2eCrypto.encryptBinary(svc, key, outMeta, rawOut)
+        return SlbFrame.encode(SlbFrame.TYPE_RESULT, frame.id, frame.lane, iv, ct)
+    }
+
+    /** Encrypted binary error result (e.g. lane full); null if unpaired. */
+    fun binaryErrorFrame(id: String, lane: Int, status: Int, msg: String): ByteArray? {
+        val key = E2eCrypto.sessionKey(svc) ?: return null
+        val meta = JSONObject().put("status", status).put("mime", "application/json")
+        val (iv, ct) = E2eCrypto.encryptBinary(
+            svc, key, meta, svc.err(msg).toString().toByteArray(Charsets.UTF_8))
+        return SlbFrame.encode(SlbFrame.TYPE_RESULT, id, lane, iv, ct)
     }
 
     private fun gzip(data: ByteArray): ByteArray {
@@ -302,7 +401,8 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
 
     /** Internal routing. Callers must have authenticated (E2E token check). */
     fun dispatch(
-        method: String, uri: String, params: Map<String, String>, body: JSONObject
+        method: String, uri: String, params: Map<String, String>, body: JSONObject,
+        rawBody: ByteArray? = null
     ): Resp {
         val prefs = svc.getSharedPreferences("sonialink", Context.MODE_PRIVATE)
         // Pause + per-agent permission gates. Checked before queueing
@@ -324,9 +424,32 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             return null
         }
         blocked()?.let { logActivity(method, uri, it.status); return it }
+        val wantUi = body.optBoolean("returnUi", false)
+        val wantShot = body.optBoolean("returnShot", false)
         val started = System.currentTimeMillis()
         val resp = try {
-            fun guarded(): Resp = blocked() ?: route(method, uri, params, body)
+            fun guarded(): Resp {
+                blocked()?.let { return it }
+                // /health stays answerable while paused, but extras
+                // must not leak UI/picture through it in that state.
+                val extrasAllowed = uri != "/health" ||
+                    !prefs.getBoolean("paused", false)
+                // returnUi: snapshot before the action (under the same
+                // lock the action runs with) so the reply delta is
+                // exactly what this action changed. Never snapshot or
+                // return UI/picture for a blocked/banking foreground,
+                // and paused/permission-blocked replies carry neither.
+                val beforeHash = if (extrasAllowed && wantUi &&
+                    !svc.isBlocked(svc.currentPackage()))
+                    runCatching { svc.uiSnapshotHash() }.getOrNull() else null
+                val r = route(method, uri, params, body, rawBody)
+                if (extrasAllowed && wantUi)
+                    r.ui = runCatching { svc.uiDeltaAfter(beforeHash) }.getOrNull()
+                if (extrasAllowed && wantShot && r.mime == "application/json" &&
+                    !svc.isBlocked(svc.currentPackage())
+                ) r.shot = runCatching { svc.smallShot() }.getOrNull()
+                return r
+            }
             val filePath = if (uri.startsWith("/files/"))
                 body.optString("path").ifEmpty { params["path"] ?: "" } else null
             when {
@@ -377,7 +500,8 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
     }
 
     private fun route(
-        method: String, uri: String, params: Map<String, String>, body: JSONObject
+        method: String, uri: String, params: Map<String, String>, body: JSONObject,
+        rawBody: ByteArray? = null
     ): Resp {
         fun q(name: String): String? = params[name]
         fun text(name: String): String? = body.optString(name).ifEmpty { q(name) }
@@ -390,7 +514,10 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 .put("e2e", "aes-256-gcm")
                 .put("caps", JSONObject()
                     .put("batch", true).put("uiDelta", true).put("gz", true)
-                    .put("webp", true).put("uiWait", true).put("lanes", true)))
+                    .put("webp", true).put("uiWait", true).put("lanes", true)
+                    .put("binary", true).put("uiPush", true)
+                    .put("waitFor", true).put("returnUi", true)
+                    .put("returnShot", true)))
             "/device" -> ok(tools.deviceInfo())
             "/agent-profile" -> {
                 saveAgentProfile(svc, body.optString("name"), body.optString("avatarB64"))
@@ -403,11 +530,17 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             "/location" -> ok(tools.location())
             "/log" -> ok(svc.ok().put("items", JSONArray(activitySnapshot())))
             "/screenshot" -> {
-                val format = (q("format") ?: "jpeg").lowercase()
-                val quality = q("quality")?.toIntOrNull() ?: q("q")?.toIntOrNull() ?: 70
+                // No params at all -> small fast default (540px WebP
+                // q55). Any explicit param keeps the classic defaults
+                // for the rest, so older clients see no change.
+                val explicit = listOf("format", "quality", "q", "scale", "region", "w")
+                    .any { q(it) != null }
+                val format = (q("format") ?: if (explicit) "jpeg" else "webp").lowercase()
+                val quality = q("quality")?.toIntOrNull() ?: q("q")?.toIntOrNull()
+                    ?: if (explicit) 70 else 55
                 val scale = q("scale")?.toFloatOrNull()
                 val region = parseRegion(q("region"))
-                val w = q("w")?.toIntOrNull() ?: 720
+                val w = q("w")?.toIntOrNull() ?: if (explicit) 720 else 540
                 val img = svc.screenshotEx(format, quality, scale, region, w)
                 if (img == null) jsonResp(500, svc.err("screenshot failed"))
                 else Resp(200, when (format) {
@@ -476,10 +609,13 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             "/files/list" -> ok(tools.filesList(q("path") ?: ""))
             "/files/read" -> ok(tools.filesRead(
                 q("path") ?: "", q("max")?.toIntOrNull() ?: 1_000_000))
-            "/files/write" -> ok(tools.filesWrite(
-                body.getString("path"),
-                if (body.has("text")) body.getString("text") else null,
-                if (body.has("base64")) body.getString("base64") else null))
+            "/files/write" -> ok(
+                if (body.optBoolean("rawBody", false) && rawBody != null)
+                    tools.filesWriteBytes(body.getString("path"), rawBody)
+                else tools.filesWrite(
+                    body.getString("path"),
+                    if (body.has("text")) body.getString("text") else null,
+                    if (body.has("base64")) body.getString("base64") else null))
             "/files/delete" -> ok(tools.filesDelete(body.getString("path")))
             "/files/mkdir" -> ok(tools.filesMkdir(body.getString("path")))
             "/media/recent" -> ok(tools.mediaRecent(
@@ -509,9 +645,14 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 val base = if (wantDelta) body.optString("base").ifEmpty { q("base") } else null
                 ok(svc.uiWait(since, timeout, compact, base))
             }
+            "/waitfor" -> ok(svc.waitForElement(
+                text("text"), text("id"),
+                body.optLong("timeoutMs", q("timeoutMs")?.toLongOrNull() ?: 8000),
+                body.optBoolean("gone", q("gone") == "1" || q("gone") == "true")))
             "/batch" -> {
                 val actions = body.optJSONArray("actions") ?: JSONArray()
                 val results = JSONArray()
+                val stopOnError = body.optBoolean("stopOnError", false)
                 val n = minOf(actions.length(), 20)
                 for (i in 0 until n) {
                     val a = actions.optJSONObject(i) ?: JSONObject()
@@ -521,19 +662,49 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                     val aparams = mutableMapOf<String, String>()
                     aq.keys().forEach { k -> aparams[k] = aq.optString(k) }
                     val ab = a.optJSONObject("body") ?: JSONObject()
+                    // Conditional action: wait for an element first.
+                    // On timeout the action is skipped with a clear
+                    // error; the rest of the batch still runs unless
+                    // stopOnError. Gates re-check in dispatch() after
+                    // the wait, and the wait itself aborts on pause.
+                    val wf = a.optJSONObject("waitFor")
+                    if (wf != null) {
+                        val waited = svc.waitForElement(
+                            wf.optString("text").ifEmpty { null },
+                            wf.optString("id").ifEmpty { null },
+                            wf.optLong("timeoutMs", 8000),
+                            wf.optBoolean("gone", false))
+                        if (!waited.optBoolean("ok", false)) {
+                            val waitStatus =
+                                if (waited.optString("error") == "paused by user") 423 else 408
+                            results.put(JSONObject().put("status", waitStatus)
+                                .put("body", waited.put("skipped", true)))
+                            if (stopOnError) break
+                            continue
+                        }
+                    }
                     // dispatch() re-applies pause + permission gates per action.
                     val r = if (p == "/batch") jsonResp(400, svc.err("nested batch not allowed"))
                             else dispatch(m, p, aparams, ab)
                     val item = JSONObject().put("status", r.status)
                     if (r.mime == "application/json") {
-                        item.put("body", runCatching { JSONObject(String(r.bytes, Charsets.UTF_8)) }
-                            .getOrDefault(JSONObject().put("raw", String(r.bytes, Charsets.UTF_8))))
+                        val itemBody = runCatching { JSONObject(String(r.bytes, Charsets.UTF_8)) }
+                            .getOrDefault(JSONObject().put("raw", String(r.bytes, Charsets.UTF_8)))
+                        r.ui?.let { itemBody.put("ui", it) }
+                        r.shot?.let {
+                            itemBody.put("shotB64", Base64.encodeToString(it, Base64.NO_WRAP))
+                            itemBody.put("shotMime", "image/webp")
+                        }
+                        item.put("body", itemBody)
                     } else {
-                        item.put("body", JSONObject()
+                        val itemBody = JSONObject()
                             .put("b64", Base64.encodeToString(r.bytes, Base64.NO_WRAP))
-                            .put("contentType", r.mime))
+                            .put("contentType", r.mime)
+                        r.ui?.let { itemBody.put("ui", it) }
+                        item.put("body", itemBody)
                     }
                     results.put(item)
+                    if (stopOnError && r.status >= 400) break
                     val waitMs = a.optLong("waitMs", 0).coerceIn(0, 10_000)
                     if (waitMs > 0) Thread.sleep(waitMs)
                 }

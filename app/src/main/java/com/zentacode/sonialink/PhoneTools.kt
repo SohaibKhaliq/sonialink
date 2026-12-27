@@ -349,6 +349,16 @@ class PhoneTools(private val svc: BridgeAccessibilityService) {
         } catch (e: Exception) { err("write failed: ${e.message}") }
     }
 
+    /** Raw-bytes write for the binary transport (no base64 round trip). */
+    fun filesWriteBytes(path: String, bytes: ByteArray): JSONObject {
+        val f = File(path)
+        return try {
+            f.parentFile?.mkdirs()
+            f.writeBytes(bytes)
+            ok().put("path", path).put("size", f.length())
+        } catch (e: Exception) { err("write failed: ${e.message}") }
+    }
+
     fun filesDelete(path: String): JSONObject {
         val f = File(path)
         if (!f.exists()) return err("not found: $path")

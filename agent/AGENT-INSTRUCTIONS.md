@@ -36,7 +36,46 @@ name and avatar so the user sees who is driving their phone.
 
 The relay also returns a `relayToken` used as the `x-relay-token` header for commands.
 
-## Sending commands
+## Sending commands — fast path first
+
+Use the reference client (`agent/sonialink-client.js`, Node 18+, no
+dependencies). In order of speed:
+
+1. **`serve` (persistent connection, best for a whole task):** start
+   `node sonialink-client.js serve` once and keep it running. Send one
+   JSON line per command on stdin, read one JSON line per answer on
+   stdout — no reconnect, no re-derivation per command:
+   `{"id":"1","method":"POST","path":"/tap","body":{"text":"OK","returnUi":true}}`
+   Binary answers (screenshots) arrive base64 in `body` with
+   `"bodyEncoding":"base64"`. It reconnects automatically with backoff;
+   a command that was already sent is never resent after a drop.
+2. **`batch` (one round trip for a whole sequence):**
+   `node sonialink-client.js batch '{"actions":[{"method":"POST","path":"/tap","body":{"text":"Settings"}},{"method":"POST","path":"/tap","waitFor":{"text":"Wi-Fi","timeoutMs":8000},"body":{"text":"Wi-Fi","returnUi":true}}]}'`
+   Each action may carry `waitFor` (wait for an element before acting),
+   `waitMs`, and `returnUi`/`returnShot` in its body. Add
+   `"stopOnError":true` to stop at the first failure.
+3. **`returnUi` / `returnShot`:** add `"returnUi":true` to any action
+   body and the reply includes `ui` — the UI delta after the action
+   settled — so you rarely need a separate `/ui` read. Add
+   `"returnShot":true` for a small 540px WebP picture of the result
+   (`shotB64` + `shotMime`) in the same reply.
+4. **`POST /waitfor`:** `{"text":"Done","timeoutMs":10000}` (or
+   `{"id":"...","gone":true}`) waits for an element to appear or
+   disappear and answers `{ok, found, waitedMs}`. Use it (or batch
+   `waitFor`) instead of sleep-and-poll.
+5. **`watch-ui`:** `node sonialink-client.js watch-ui` subscribes to
+   pushed `ui-changed` events (hash + package, throttled) so you learn
+   the screen changed without polling. Inside `serve`, send
+   `{"op":"watch-ui","on":true}` to get the same events as stdout lines.
+
+Under the hood this is a persistent WebSocket carrying binary frames
+(raw screenshot/file bytes inside the same AES-256-GCM encryption —
+about 44% smaller than base64 for a screenshot). One-shot
+`cmd`/`screenshot`/`batch` try the binary socket first and fall back
+to classic HTTPS automatically when the phone or Node cannot do it;
+`SONIALINK_HTTPS=1` forces the classic path.
+
+### Classic HTTPS path (always works)
 
 Encrypt a JSON command object and POST it:
 
@@ -61,7 +100,8 @@ same envelope shape; decrypted it is `{ "status": 200, "mime": "...", "bodyB64":
 |---|---|---|
 | `GET /health` | — | device info + relay state + `profileMissing` |
 | `GET /ui` | query `hash` optional | compact UI tree; unchanged hash → tiny reply |
-| `GET /screenshot` | — | 720px JPEG screenshot |
+| `GET /screenshot` | — | 540px WebP screenshot (params: `format`, `w`, `quality`, `scale`, `region`) |
+| `POST /waitfor` | `{text}` or `{id}`, `timeoutMs`, `gone` | wait for an element to appear/disappear |
 | `POST /tap` | `{text}` or `{id}` or `{x,y}` | tap |
 | `POST /longpress` | `{text}` / `{x,y}` | long-press |
 | `POST /swipe` | `{x1,y1,x2,y2,durationMs}` | swipe |
@@ -74,7 +114,7 @@ same envelope shape; decrypted it is `{ "status": 200, "mime": "...", "bodyB64":
 | `GET /notifications` | — | active notifications |
 | `POST /agent-profile` | `{name, avatarB64}` | update your name/avatar on the phone |
 | `POST /settings` | `{what:"accessibility"\|"apps"\|...}` | open a settings page |
-| `POST /batch` | `{actions:[{method,path,query,body,waitMs}]}` | run up to 20 commands in one round trip |
+| `POST /batch` | `{actions:[{method,path,query,body,waitMs,waitFor}], stopOnError}` | run up to 20 commands in one round trip |
 | `POST /ui/wait` | `{timeoutMs, sinceHash}` | long-poll: returns when the UI hash changes |
 
 Full toolset also covers files, media, camera, audio, TTS, clipboard,
@@ -84,7 +124,7 @@ DND, vibrate, screen wake/lock. Banking and payment apps are blocked in code.
 ## Speed features (caps)
 
 Newer app versions include a `caps` object in the `/health` response:
-`{"batch":true,"uiDelta":true,"gz":true,"webp":true,"uiWait":true,"lanes":true}`.
+`{"batch":true,"uiDelta":true,"gz":true,"webp":true,"uiWait":true,"lanes":true,"binary":true,"uiPush":true,"waitFor":true,"returnUi":true,"returnShot":true}`.
 Check for it once after pairing; older versions simply omit it and
 everything below falls back to the classic behaviour. All of this
 lives inside the E2E plaintext — the relay still sees only ciphertext.
@@ -119,10 +159,35 @@ can do the same with `POST /agent-profile` `{"name","avatarB64"}`.
   delta tree (add `"delta":1,"base":"<hash>"`) when the screen
   changes; on timeout `{"changed":false,"hash":<current>}`. Use this
   instead of polling `/ui` after taps.
+- **Binary transport** (`caps.binary`): commands and results can ride
+  a persistent WebSocket as binary frames — meta JSON plus raw body
+  bytes inside the same AES-256-GCM encryption, no base64. The phone
+  announces it in its relay hello; the reference client's `serve`,
+  `batch`, `cmd` and `screenshot` use it automatically and fall back
+  to the classic HTTPS envelope when it is unavailable. The classic
+  `{iv,ct}` envelope and `bodyB64` replies keep working unchanged.
+- **UI push** (`caps.uiPush`): send `{"type":"ui-subscribe","on":true}`
+  on the agent WebSocket and the phone pushes encrypted `ui-changed`
+  events (hash + package) when the screen changes, throttled to at
+  most one per 250 ms and only when the hash moved. Nothing is pushed
+  while paused, and a blocked/banking foreground app's package name is
+  never included. `watch-ui` in the reference client prints them.
+- **Conditional actions** (`caps.waitFor`): `POST /waitfor`
+  `{"text"|"id", "timeoutMs" (max 25000), "gone"}` answers
+  `{ok, found, waitedMs}`. In a batch, an action's
+  `waitFor:{text|id, timeoutMs, gone}` waits before that action; on
+  timeout the action is skipped with a clear error and the rest still
+  run (unless `"stopOnError":true`). Pause/permission gates re-check
+  after every wait.
+- **Action replies carry the screen** (`caps.returnUi`): any action
+  body may set `"returnUi":true` (reply gains `ui`, the settled UI
+  delta) and/or `"returnShot":true` (reply gains a small 540px WebP
+  picture). Opt-in only; without them replies are exactly as before.
 - **Screenshots** (`caps.webp`): `/screenshot` accepts query
-  `format=webp|jpeg|png`, `quality` (30–95), `scale` (0.25–1.0),
-  `region` ("x,y,w,h" device px, or a JSON object). No params =
-  classic 720 px JPEG. WebP at quality 70 is typically 2–3× smaller.
+  `format=webp|jpeg|png`, `quality` (30–95), `w`, `scale` (0.25–1.0),
+  `region` ("x,y,w,h" device px, or a JSON object). No params at all =
+  small fast default: 540 px WebP quality 55. Passing any param keeps
+  the classic defaults for the rest (720 px, JPEG, quality 70).
 - **Gzip** (`caps.gz`): set `"acceptGz":true` in the command object
   and the phone gzips response plaintexts over 2048 bytes, returning
   `{"gz":true,"data":"<base64 gzip>"}` as the decrypted payload
