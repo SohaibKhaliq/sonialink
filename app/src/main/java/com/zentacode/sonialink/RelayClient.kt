@@ -7,6 +7,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
@@ -60,6 +62,63 @@ class RelayClient(
     @Volatile private var stopped = false
     private var backoffSec = 5L
 
+    // UI push: agent subscribes with {type:"ui-subscribe", on:true};
+    // accessibility events then produce throttled encrypted ui-event
+    // frames (hash changed only, at least 250 ms apart). Off by
+    // default, reset on disconnect, silent while paused.
+    @Volatile private var uiSubscribed = false
+    private val uiPushExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sonialink-uipush").apply { isDaemon = true }
+    }
+    private val uiPushLock = Any()
+    private var uiPushQueued = false
+    private var lastUiPushAt = 0L
+    private var lastUiHash: String? = null
+
+    init {
+        svc.onUiChanged = { maybePushUi() }
+    }
+
+    private fun maybePushUi() {
+        if (!uiSubscribed || stopped) return
+        synchronized(uiPushLock) {
+            if (uiPushQueued) return
+            uiPushQueued = true
+        }
+        runCatching {
+            uiPushExecutor.execute {
+                // Clear before pushing so an event landing mid-push
+                // queues one more (hash-checked) run instead of being lost.
+                synchronized(uiPushLock) { uiPushQueued = false }
+                pushUiNow()
+            }
+        }.onFailure { synchronized(uiPushLock) { uiPushQueued = false } }
+    }
+
+    private fun pushUiNow() {
+        val socket = ws ?: return
+        if (!uiSubscribed || stopped) return
+        // Pause: no ui-events at all while the user has paused.
+        if (prefs.getBoolean("paused", false)) return
+        val sinceLast = System.currentTimeMillis() - lastUiPushAt
+        if (lastUiPushAt > 0 && sinceLast < 250) {
+            Thread.sleep(250 - sinceLast)
+            if (!uiSubscribed || stopped || prefs.getBoolean("paused", false)) return
+        }
+        val key = E2eCrypto.sessionKey(svc) ?: return
+        // uiPushMeta omits the package for blocked/banking apps.
+        val meta = svc.uiPushMeta()
+        val hash = meta.optString("hash")
+        if (hash == lastUiHash) return
+        val (iv, ct) = E2eCrypto.encryptBinary(svc, key, meta, ByteArray(0))
+        val frame = SlbFrame.encode(
+            SlbFrame.TYPE_UI_EVENT, "", SlbFrame.LANE_INSTANT, iv, ct)
+        if (socket.send(frame.toByteString())) {
+            lastUiHash = hash
+            lastUiPushAt = System.currentTimeMillis()
+        }
+    }
+
     private fun deviceToken(): String {
         var t = prefs.getString("device_token", null)
         if (t.isNullOrEmpty()) {
@@ -84,10 +143,12 @@ class RelayClient(
 
     fun stop() {
         stopped = true
+        uiSubscribed = false
         ws?.close(1000, "service stopped")
         ws = null
         connected = false
         executor.shutdownNow()
+        uiPushExecutor.shutdownNow()
         instantLane.shutdownNow(); normalLane.shutdownNow(); heavyLane.shutdownNow()
     }
 
@@ -107,10 +168,14 @@ class RelayClient(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 connected = true
                 backoffSec = 5
+                uiSubscribed = false
+                lastUiHash = null
                 val hello = JSONObject()
                     .put("type", "hello")
                     .put("deviceId", E2eCrypto.deviceId(svc))
                     .put("deviceToken", deviceToken())
+                    .put("caps", JSONObject()
+                        .put("binary", true).put("uiPush", true))
                 BridgeHttpServer.currentPairCode(svc)?.let {
                     hello.put("codeHash", E2eCrypto.codeHash(it))
                 }
@@ -124,14 +189,21 @@ class RelayClient(
                     .onFailure { Log.w(BridgeAccessibilityService.TAG, "relay msg failed", it) }
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                runCatching { handleBinary(webSocket, bytes.toByteArray()) }
+                    .onFailure { Log.w(BridgeAccessibilityService.TAG, "relay binary failed", it) }
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 connected = false
+                uiSubscribed = false
                 svc.updateConnectionNotification()
                 scheduleReconnect()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
+                uiSubscribed = false
                 svc.updateConnectionNotification()
                 Log.w(BridgeAccessibilityService.TAG, "relay failure: ${t.message}")
                 scheduleReconnect()
@@ -148,8 +220,41 @@ class RelayClient(
         }
     }
 
+    /** Binary cmd frame from the relay; result frame goes back as-is. */
+    private fun handleBinary(webSocket: WebSocket, bytes: ByteArray) {
+        val frame = SlbFrame.parse(bytes)
+        if (frame == null || frame.type != SlbFrame.TYPE_CMD) {
+            Log.w(BridgeAccessibilityService.TAG, "binary frame dropped (bad header/type)")
+            return
+        }
+        val pool = when (frame.lane) {
+            SlbFrame.LANE_INSTANT -> instantLane
+            SlbFrame.LANE_HEAVY -> heavyLane
+            else -> normalLane
+        }
+        val task = Runnable {
+            runCatching {
+                server.handleE2eBinary(bytes)?.let { webSocket.send(it.toByteString()) }
+            }.onFailure { Log.w(BridgeAccessibilityService.TAG, "binary cmd failed", it) }
+        }
+        try {
+            pool.execute(task)
+        } catch (e: RejectedExecutionException) {
+            server.binaryErrorFrame(frame.id, frame.lane, 503, "phone busy: lane full, retry")
+                ?.let { webSocket.send(it.toByteString()) }
+        }
+    }
+
     private fun handle(webSocket: WebSocket, msg: JSONObject) {
         when (msg.optString("type")) {
+            "ui-subscribe" -> {
+                uiSubscribed = msg.optBoolean("on", false)
+                if (uiSubscribed) {
+                    lastUiHash = null
+                    maybePushUi()
+                }
+                Log.i(BridgeAccessibilityService.TAG, "ui-subscribe on=$uiSubscribed")
+            }
             "pair-request" -> {
                 val result = BridgeHttpServer.e2ePair(
                     svc, msg.optString("codeHash"), msg.optString("vmPub")

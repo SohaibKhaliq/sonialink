@@ -350,9 +350,13 @@ class BridgeAccessibilityService : AccessibilityService() {
     fun announcePairCode(code: String) { relay?.announce(code) }
     fun serverLog(): List<String> = server?.activitySnapshot() ?: emptyList()
 
+    /** Set by RelayClient: fired on every accessibility event (ui-push). */
+    @Volatile var onUiChanged: (() -> Unit)? = null
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Wake any /ui/wait long-poll so it can re-check the tree hash.
         synchronized(uiLock) { uiLock.notifyAll() }
+        runCatching { onUiChanged?.invoke() }
     }
     override fun onInterrupt() { Log.w(TAG, "service interrupted") }
 
@@ -482,6 +486,83 @@ class BridgeAccessibilityService : AccessibilityService() {
             val remaining = deadline - System.currentTimeMillis()
             if (remaining <= 0) return JSONObject().put("changed", false).put("hash", hash)
             synchronized(uiLock) { uiLock.wait(minOf(remaining, 200L)) }
+        }
+    }
+
+    /**
+     * Snapshot the current tree as the delta base and return its hash.
+     * Used before an action with returnUi so the reply can carry only
+     * what the action changed.
+     */
+    fun uiSnapshotHash(): String {
+        val tree = treeJson(true)
+        synchronized(uiStateLock) { storeLastSentLocked(tree, true) }
+        return tree.optString("hash")
+    }
+
+    /**
+     * After an action: wait briefly (max [maxWaitMs]) for the UI hash to
+     * move away from [beforeHash], then return the delta against it
+     * (full tree when the base no longer matches). Never returns tree
+     * content for a blocked/banking foreground app.
+     */
+    fun uiDeltaAfter(beforeHash: String?, maxWaitMs: Long = 400): JSONObject? {
+        if (isBlocked(currentPackage())) return null
+        val deadline = System.currentTimeMillis() + maxWaitMs.coerceIn(0, 400)
+        while (beforeHash != null && System.currentTimeMillis() < deadline) {
+            if (treeJson(true).optString("hash") != beforeHash) break
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) break
+            synchronized(uiLock) { uiLock.wait(minOf(remaining, 100L)) }
+        }
+        if (isBlocked(currentPackage())) return null
+        return uiResponse(true, beforeHash, null)
+    }
+
+    /**
+     * Meta for a pushed ui-event: hash always, package only when the
+     * foreground app is not blocked/banking (its name never leaves).
+     */
+    fun uiPushMeta(): JSONObject {
+        val pkg = currentPackage()
+        val meta = JSONObject()
+            .put("type", "ui-changed")
+            .put("hash", treeJson(true).optString("hash"))
+            .put("at", System.currentTimeMillis())
+        if (pkg.isNotEmpty() && !isBlocked(pkg)) meta.put("package", pkg)
+        return meta
+    }
+
+    /**
+     * Wait until an element with [text] or [id] appears (or, with
+     * [gone], disappears). Aborts on pause or a blocked foreground app.
+     * Returns {ok, found, waitedMs}; ok=false with an error on timeout.
+     */
+    fun waitForElement(text: String?, id: String?, timeoutMs: Long, gone: Boolean): JSONObject {
+        if (text.isNullOrEmpty() && id.isNullOrEmpty())
+            return err("give text or id").put("found", false).put("waitedMs", 0)
+        val started = System.currentTimeMillis()
+        val deadline = started + timeoutMs.coerceIn(0, 25_000)
+        fun present(): Boolean = resolve(text, id) != null
+        while (true) {
+            if (getSharedPreferences("sonialink", MODE_PRIVATE).getBoolean("paused", false))
+                return err("paused by user").put("found", false)
+                    .put("waitedMs", System.currentTimeMillis() - started)
+            if (isBlocked(currentPackage()))
+                return err("current app is blocklisted").put("found", false)
+                    .put("waitedMs", System.currentTimeMillis() - started)
+            val found = present()
+            if (found != gone)
+                return ok().put("found", found)
+                    .put("waitedMs", System.currentTimeMillis() - started)
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0)
+                return err(
+                    if (gone) "timeout waiting for element to disappear"
+                    else "timeout waiting for element"
+                ).put("found", found)
+                    .put("waitedMs", System.currentTimeMillis() - started)
+            synchronized(uiLock) { uiLock.wait(minOf(remaining, 150L)) }
         }
     }
 
@@ -886,6 +967,9 @@ class BridgeAccessibilityService : AccessibilityService() {
         latch.await(10, TimeUnit.SECONDS)
         return bytes
     }
+
+    /** Small default screenshot: 540px WebP quality 55 (returnShot). */
+    fun smallShot(): ByteArray? = screenshotEx("webp", 55, null, null, 540)
 
     fun ok(): JSONObject = JSONObject().put("ok", true)
     fun err(msg: String): JSONObject = JSONObject().put("ok", false).put("error", msg)

@@ -92,6 +92,18 @@ One phone pairs with one agent at a time. To switch agents:
 relay stops routing the old agent immediately; then pair the new agent
 with a fresh code.
 
+## Built for speed
+
+Your agent does not poll your phone. Commands ride a persistent,
+end-to-end encrypted connection as compact binary frames (screenshots
+travel as raw bytes, not base64 — roughly 44% smaller), actions can
+return the updated screen state in the same reply (`returnUi`), a
+whole sequence can run as one `batch` with built-in "wait for this
+element" conditions, and the phone can push a tiny "screen changed"
+event instead of being asked again and again. Screenshots default to a
+small 540px WebP. Older agents keep working on the classic encrypted
+JSON path unchanged.
+
 ## What your agent can do
 
 UI automation (screen tree, find, tap, long-press, swipe, drag, pinch,
