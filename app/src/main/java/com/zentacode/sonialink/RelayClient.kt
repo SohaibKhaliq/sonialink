@@ -61,6 +61,8 @@ class RelayClient(
     @Volatile private var ws: WebSocket? = null
     @Volatile private var stopped = false
     private var backoffSec = 5L
+    @Volatile private var connectedAtMs = 0L
+    @Volatile private var reconnectScheduled = false
 
     // UI push: agent subscribes with {type:"ui-subscribe", on:true};
     // accessibility events then produce throttled encrypted ui-event
@@ -167,7 +169,11 @@ class RelayClient(
         ws = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 connected = true
-                backoffSec = 5
+                connectedAtMs = System.currentTimeMillis()
+                // Backoff is NOT reset here: a connection that opens
+                // then drops at once must keep backing off instead of
+                // reconnecting every few seconds forever. It resets
+                // only after a stable connection (see scheduleReconnect).
                 uiSubscribed = false
                 lastUiHash = null
                 val hello = JSONObject()
@@ -212,12 +218,21 @@ class RelayClient(
     }
 
     private fun scheduleReconnect() {
-        if (stopped) return
+        if (stopped || reconnectScheduled) return
+        // A connection that stayed up a minute was healthy; start the
+        // backoff fresh. Quick drops keep doubling up to the cap.
+        if (connectedAtMs > 0 &&
+            System.currentTimeMillis() - connectedAtMs > 60_000) backoffSec = 5
+        connectedAtMs = 0
         val delay = backoffSec
         backoffSec = (backoffSec * 2).coerceAtMost(60)
+        reconnectScheduled = true
         runCatching {
-            executor.schedule({ connect() }, delay, TimeUnit.SECONDS)
-        }
+            executor.schedule({
+                reconnectScheduled = false
+                connect()
+            }, delay, TimeUnit.SECONDS)
+        }.onFailure { reconnectScheduled = false }
     }
 
     /** Binary cmd frame from the relay; result frame goes back as-is. */
@@ -234,7 +249,16 @@ class RelayClient(
         }
         val task = Runnable {
             runCatching {
-                server.handleE2eBinary(bytes)?.let { webSocket.send(it.toByteString()) }
+                server.handleE2eBinary(bytes)?.let { result ->
+                    // Category code only, ahead of the encrypted frame
+                    // (same socket, ordered), so the relay can count
+                    // phone-side failures without seeing content.
+                    result.errCat?.let { cat ->
+                        webSocket.send(JSONObject().put("type", "err-cat")
+                            .put("id", frame.id).put("cat", cat).toString())
+                    }
+                    webSocket.send(result.bytes.toByteString())
+                }
             }.onFailure { Log.w(BridgeAccessibilityService.TAG, "binary cmd failed", it) }
         }
         try {
@@ -295,6 +319,7 @@ class RelayClient(
                         if (resp.status == 200) {
                             val env = JSONObject(String(resp.bytes, Charsets.UTF_8))
                             out.put("iv", env.getString("iv")).put("ct", env.getString("ct"))
+                            resp.errCat?.let { out.put("errCat", it) }
                         } else {
                             out.put("error", String(resp.bytes, Charsets.UTF_8))
                         }

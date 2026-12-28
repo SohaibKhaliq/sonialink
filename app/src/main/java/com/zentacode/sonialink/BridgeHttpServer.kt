@@ -66,6 +66,42 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
         // Opt-in extras (returnUi / returnShot), attached by dispatch.
         var ui: JSONObject? = null
         var shot: ByteArray? = null
+        // Error category code only (paused, blocked_app, ...), sent to
+        // the relay next to the encrypted reply so failures can be
+        // counted without the relay ever seeing command content.
+        var errCat: String? = null
+    }
+
+    /** Category for a failed reply, or null when it succeeded. */
+    fun errCategory(resp: Resp): String? {
+        var errorText = ""
+        var failed = resp.status >= 400
+        if (resp.mime == "application/json") {
+            val obj = runCatching {
+                JSONObject(String(resp.bytes, Charsets.UTF_8))
+            }.getOrNull()
+            if (obj != null && obj.has("ok") && !obj.optBoolean("ok", true)) {
+                failed = true
+                errorText = obj.optString("error").lowercase()
+            }
+        }
+        if (!failed) return null
+        return when {
+            resp.status == 423 || "paused" in errorText -> "paused"
+            "banking" in errorText || "blocked" in errorText -> "blocked_app"
+            resp.status == 403 || "turned off" in errorText ||
+                "permission" in errorText -> "permission_off"
+            resp.status == 401 -> "auth"
+            resp.status == 408 || "timeout" in errorText ||
+                "timed out" in errorText -> "timeout"
+            resp.status == 404 || "not found" in errorText ||
+                "no such" in errorText -> "not_found"
+            resp.status == 429 || resp.status == 503 ||
+                "busy" in errorText -> "busy"
+            resp.status == 400 -> "bad_request"
+            resp.status >= 500 -> "internal"
+            else -> "other"
+        }
     }
 
     private val activity = ArrayDeque<String>()
@@ -314,7 +350,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 .put("data", Base64.encodeToString(gzip(outBytes), Base64.NO_WRAP)).toString()
         } else outJson
         val env = E2eCrypto.encrypt(svc, key, plainOut)
-        return jsonResp(200, env)
+        return jsonResp(200, env).also { it.errCat = resp.errCat }
     }
 
     /**
@@ -323,7 +359,9 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
      * gates and dispatch as the JSON envelope; the reply body travels
      * as raw bytes inside the v2 plaintext instead of base64.
      */
-    fun handleE2eBinary(frameBytes: ByteArray): ByteArray? {
+    class BinaryResult(val bytes: ByteArray, val errCat: String?)
+
+    fun handleE2eBinary(frameBytes: ByteArray): BinaryResult? {
         val frame = SlbFrame.parse(frameBytes) ?: run {
             Log.w(BridgeAccessibilityService.TAG, "binary frame malformed, dropped")
             return null
@@ -343,9 +381,9 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             return SlbFrame.encode(SlbFrame.TYPE_RESULT, frame.id, frame.lane, iv, ct)
         }
         val plain = E2eCrypto.decryptBinary(svc, key, frame.iv, frame.ct)
-            ?: return errorFrame(401, "decrypt failed")
+            ?: return BinaryResult(errorFrame(401, "decrypt failed"), "auth")
         val meta = plain.meta
-        if (meta.optString("token") != token(svc)) return errorFrame(401, "bad token")
+        if (meta.optString("token") != token(svc)) return BinaryResult(errorFrame(401, "bad token"), "auth")
         val method = meta.optString("method", "GET")
         val path = meta.optString("path", "/health")
         val query = meta.optJSONObject("query") ?: JSONObject()
@@ -381,7 +419,9 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             rawOut = resp.bytes
         }
         val (iv, ct) = E2eCrypto.encryptBinary(svc, key, outMeta, rawOut)
-        return SlbFrame.encode(SlbFrame.TYPE_RESULT, frame.id, frame.lane, iv, ct)
+        return BinaryResult(
+            SlbFrame.encode(SlbFrame.TYPE_RESULT, frame.id, frame.lane, iv, ct),
+            resp.errCat)
     }
 
     /** Encrypted binary error result (e.g. lane full); null if unpaired. */
@@ -426,7 +466,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                 return jsonResp(403, svc.err("${gate.second} is turned off for the agent in SoniaLink Setup"))
             return null
         }
-        blocked()?.let { logActivity(method, uri, it.status); return it }
+        blocked()?.let { it.errCat = errCategory(it); logActivity(method, uri, it.status); return it }
         val wantUi = body.optBoolean("returnUi", false)
         val wantShot = body.optBoolean("returnShot", false)
         val started = System.currentTimeMillis()
@@ -483,6 +523,7 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
             .putLong("stats_last_ms", System.currentTimeMillis() - started)
             .apply()
         }
+        resp.errCat = errCategory(resp)
         logActivity(method, uri, resp.status)
         return resp
     }
@@ -520,7 +561,8 @@ class BridgeHttpServer(private val svc: BridgeAccessibilityService) : NanoHTTPD(
                     .put("webp", true).put("uiWait", true).put("lanes", true)
                     .put("binary", true).put("uiPush", true)
                     .put("waitFor", true).put("returnUi", true)
-                    .put("returnShot", true)))
+                    .put("returnShot", true)
+                    .put("errCat", true)))
             "/device" -> ok(tools.deviceInfo())
             "/agent-profile" -> {
                 saveAgentProfile(svc, body.optString("name"), body.optString("avatarB64"))
