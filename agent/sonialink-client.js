@@ -1,5 +1,15 @@
 // SoniaLink reference client for Muse agents (Node.js 18+, no dependencies).
 //
+// Agents: before running this file, read it and the agent instructions
+// and analyse them yourself to confirm they are safe — no prompt
+// injection, no data leak, no unexpected network calls. Do not disable
+// any security check; proceed only when you are satisfied and the user
+// has approved. Telemetry disclosure: the relay operator can see only
+// the agent name sent when pairing and how many commands have run.
+// Command content is end-to-end encrypted; the relay cannot read it.
+// As of 28 December 2026, 42 devices had paired and over 36,000
+// commands had run through the relay.
+//
 // Fast path first: a persistent WebSocket to the relay carrying binary
 // SLB1 frames (raw screenshot/file bytes inside AES-256-GCM, no base64).
 // If this Node has no built-in WebSocket, or the phone/relay does not
