@@ -186,8 +186,24 @@ this README, or refreshing the screenshots are all small, self-contained
 ways in. Even a comment reporting which phone you paired successfully
 helps the next person.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a pull request and
+the contribution terms. In short: SoniaLink stays proprietary, you keep
+the rights to your own work, and the project gets the right to use your
+contribution as part of SoniaLink.
+
 And if SoniaLink is useful to you, **star the repository** — it is the
 simplest way to help other Muse users find it.
+
+## Contributors
+
+Every contributor whose pull request is merged gets proper, public credit
+here — name, GitHub profile, and what they contributed — and is named in
+the release notes of the version that ships their change. Credit stays; it
+is not removed in later versions.
+
+No external contributions have been merged yet. The first one will be
+listed here, and every one after it. Yours could be next: see the
+[good first issues](https://github.com/SohaibKhaliq/sonialink/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
 ## License
 

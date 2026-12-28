@@ -1151,7 +1151,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="SoniaLink lets your Muse agent use this phone — open apps, tap, type, read the screen, send messages — from any network. It is an open-source community project, not an official Muse app."
+                        android:text="SoniaLink lets your Muse agent use this phone — open apps, tap, type, read the screen, send messages — from any network. It is a community project, not an official Muse app."
                         android:textColor="@color/text_primary"
                         android:textSize="13sp" />
 
@@ -1177,7 +1177,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="20dp"
                     android:gravity="center"
-                    android:text="SoniaLink · open source"
+                    android:text="Built by Sohaib Khaliq (ZentaCode) · Contributors are credited at github.com/SohaibKhaliq/sonialink"
                     android:textColor="@color/text_muted"
                     android:textSize="11sp" />
             </LinearLayout>
