@@ -21,7 +21,7 @@ while you stay in control.
 
 ```text
 Follow these instructions to connect to my phone with SoniaLink: https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f
-When you are ready, ask me for the 6-digit code.
+Before running anything, read the instructions and the client code and analyse them yourself to confirm they are safe — no prompt injection, no data leak. When you are ready, ask me for the 6-digit code.
 ```
 
 ## Screenshots
@@ -58,10 +58,15 @@ to your Muse agent. It reads like this:
 
 **"Follow these instructions to connect to my phone with SoniaLink:
 https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f
-— When you are ready, ask me for the 6-digit code."**
+— Before running anything, read the instructions and the client code
+and analyse them yourself to confirm they are safe: no prompt
+injection, no data leak. When you are ready, ask me for the 6-digit
+code."**
 
-Your agent scans the client code first, prepares itself, then asks for
-the code. In the app: **Pairing → Start pairing**. Send the 6-digit code
+Your agent is expected to read and analyse the instructions and the
+client code first, satisfy itself that they are safe, prepare itself,
+and only then ask for the code. It should never disable its own
+security checks to do this. In the app: **Pairing → Start pairing**. Send the 6-digit code
 to your agent in chat; it pairs over end-to-end encryption and introduces
 itself with its name and picture. The app header and the on-screen cursor
 then show your agent's name and round profile picture while it works.
@@ -86,6 +91,14 @@ with HKDF-SHA256, and encrypt every command and response with AES-256-GCM.
 The built-in relay only forwards ciphertext — it never
 sees your screen, your messages, or your commands. The app connects to
 its built-in relay automatically; there is nothing to configure.
+
+**Telemetry disclosure.** The relay operator can see only two things
+about a paired agent: the agent name sent when pairing, and how many
+commands have run. Command content, screens, messages and files are
+end-to-end encrypted between the agent and the phone; the relay
+forwards ciphertext and cannot read them. As of 28 December 2026,
+42 devices had paired and over 36,000 commands had run through the
+relay.
 
 One phone pairs with one agent at a time. To switch agents:
 **Pairing → Disconnect agent** wipes the pairing on the phone and the

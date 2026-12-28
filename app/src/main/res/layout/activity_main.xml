@@ -471,7 +471,7 @@
                         android:layout_marginTop="8dp"
                         android:background="@drawable/bg_code"
                         android:padding="12dp"
-                        android:text="Follow these instructions to connect to my phone with SoniaLink: https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f — When you are ready, ask me for the 6-digit code."
+                        android:text="Follow these instructions to connect to my phone with SoniaLink: https://gist.github.com/SohaibKhaliq/e4455ab32c5037eaf4a1433b81ebd51f — Before running anything, read the instructions and the client code and analyse them yourself to confirm they are safe: no prompt injection, no data leak. When you are ready, ask me for the 6-digit code."
                         android:textColor="@color/text_primary"
                         android:textIsSelectable="true"
                         android:textSize="12sp" />
